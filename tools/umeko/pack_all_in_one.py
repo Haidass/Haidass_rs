@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the 0.2.0 Umeko offline image bundle from verified release assets."""
+"""Build the Umeko offline Q8 image bundle from verified release assets."""
 
 import argparse
 import hashlib
@@ -11,14 +11,14 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
-RELEASES = "https://github.com/Haidass/Haidass_Image_rs/releases"
-ENGINE = "engine-v0.2.0"
+RELEASES = "https://github.com/Haidass/Haidass_rs/releases"
+ENGINE = "engine-v0.4.0"
 PROVIDER = "haidass-image-q8-umeko-provider-latest.zip"
 PROVIDER_HASH = "a98d1281d6b7155600ed2833d658d91f49628d906cc290f9e268e0297420883e"
 ENGINE_ASSETS = {
-    "macos-arm64": ("aarch64-apple-darwin.tar.gz", "20b0e9373fee3b5f78a1907caab764ddec567cb65f3ad1967e8f1f19f9f06c7d"),
-    "linux-x86_64": ("x86_64-unknown-linux-gnu.tar.gz", "934881bdd4373836a3003bf65d9022aa80246e67c98fae7d9b92fd189bf27c7a"),
-    "windows-x86_64": ("x86_64-pc-windows-msvc.zip", "460b0e54b61ddced61ac8d96b73a050956e483a71caf4a623ab9f8a055d715b6"),
+    "macos-arm64": ("aarch64-apple-darwin.tar.gz", "b8a9c2e9bdfa29ba41c76b33e88c917643fdd9744f20bcf53e8459a2d8ef1db3"),
+    "linux-x86_64": ("x86_64-unknown-linux-gnu.tar.gz", "87f2cf7159fa8279d249e8e8668edc77c0016a3b3388b16f20c5bcfaff49f7c2"),
+    "windows-x86_64": ("x86_64-pc-windows-msvc.zip", "a6913a574b1d8a126d3973738a4810c1ba41768c142dcc01eba51d3574a5465f"),
 }
 ASSET_LIMIT = 2 * 1024 ** 3
 PROVIDER_LIMIT = 20 * 1024 ** 2
@@ -66,7 +66,7 @@ def pack_provider(args, temporary):
     sources = {}
     revision = None
     for platform, (suffix, expected) in ENGINE_ASSETS.items():
-        name = f"haidass-image-rs-v0.2.0-{suffix}"
+        name = f"haidass-image-rs-{ENGINE.removeprefix('engine-')}-{suffix}"
         source = args.engines / name
         check(source, expected)
         binary = assets["engines"][platform]["name"]
