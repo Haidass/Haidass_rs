@@ -9,6 +9,13 @@ Local Rust inference engines for image synthesis, text-to-speech, speech recogni
 | [Speech recognition](#speech-recognition) | `haidass-asr` | X-ASR INT8 model files |
 | [Text embeddings](#text-embeddings) | `haidass-embed` | Qwen3-Embedding-4B BF16 Safetensors or INT8 `.himg` |
 
+## Downloads
+
+- [Umeko Providers](https://github.com/Haidass/Haidass_rs/releases/latest) for image generation, TTS, and speech recognition. Includes the TTS engines and voice-cloning assets.
+- [Rust engines and embedding Provider ZIPs](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.4.0) for Apple Silicon macOS, Windows x64, and Linux x64.
+- [Offline All-in-One packages](https://github.com/Haidass/Haidass_rs/releases/tag/umeko-all-in-one-packages) for image generation, TTS, speech recognition, and embeddings.
+- [Standalone image weights](docs/model-weights.md) and [standalone ASR engine and weights](asr/README.md).
+
 ## Text embeddings
 
 `haidass-embed` runs [Qwen3-Embedding-4B](https://huggingface.co/Qwen/Qwen3-Embedding-4B) locally. It pools the last token and L2-normalizes the result. The default vector has 2560 dimensions. The `dimensions` option selects a Matryoshka prefix from 32 to 2560 dimensions and normalizes that prefix. Text is tokenized with the official tokenizer and its special-token template. Format retrieval queries as instructed on the model card when your retrieval task calls for it.

@@ -1,11 +1,11 @@
 # Build the Umeko offline image bundle
 
-The Umeko All-in-One ZIP contains the three 0.2.0 engine builds, the Umeko Provider, and the two original Q8 archives. The Apple Silicon Provider enables Core ML for 512×512 on macOS 15 or newer. It compiles Core ML stages locally from the selected model bundle. A cache is maintained for each DiT variant.
+This recipe builds a Q8 Umeko All-in-One ZIP with the current Rust engines, the Umeko Provider, and the two original Q8 archives. The Apple Silicon Provider enables Core ML for 512×512 on macOS 15 or newer. It compiles Core ML stages locally from the selected model bundle. A cache is maintained for each DiT variant.
 
 ## Release inputs
 
-- The original Provider ZIP from the `umeko-provider` release, with SHA-256 `a98d1281d6b7155600ed2833d658d91f49628d906cc290f9e268e0297420883e`.
-- The three engine archives from `engine-v0.2.0`.
+- The Q8 Provider ZIP from the `umeko-provider` release, with SHA-256 `a98d1281d6b7155600ed2833d658d91f49628d906cc290f9e268e0297420883e`.
+- The three engine archives from [`engine-v0.4.0`](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.4.0).
 - `haidass-q8.zip` and `haidass-q8-writing.zip` from `weights-v0.1.0`, plus the extracted main `haidass-q8.himg` for preparing the build templates.
 
 The packer checks the published archive checksums. Build-time template preparation uses Core ML Tools. The shipped preparation executable uses the macOS system frameworks.
