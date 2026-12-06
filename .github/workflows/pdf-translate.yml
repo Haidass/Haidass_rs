@@ -1,0 +1,113 @@
+name: PDF Translate Engine CI
+
+'on':
+  pull_request:
+    paths: ['pdf-translate/**', 'tools/pdf-translate/**', 'skills/haidass-pdf-translate/**', '.github/workflows/pdf-translate.yml']
+  push:
+    branches: ['main']
+    tags: ['pdf-translate-engine-v*', 'pdf-translate-weights-v*']
+    paths: ['pdf-translate/**', 'tools/pdf-translate/**', 'skills/haidass-pdf-translate/**', '.github/workflows/pdf-translate.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TOOLCHAIN: '1.100.0'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            rustflags: '-C target-cpu=x86-64 -C target-feature=+crt-static'
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            rustflags: '-C target-cpu=x86-64'
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            rustflags: ''
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            rustflags: '-C target-cpu=x86-64'
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TARGET: ${{ matrix.target }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/pdf-translate/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Install Rust, test, and build the pure-Rust PDF Translate engine
+        run: |
+          rustup toolchain install $env:TOOLCHAIN --profile minimal --target $env:TARGET
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$env:TOOLCHAIN" test --manifest-path pdf-translate/Cargo.toml --locked --target $env:TARGET
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$env:TOOLCHAIN" build --manifest-path pdf-translate/Cargo.toml --release --locked --target $env:TARGET
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Smoke-test CLI help
+        run: |
+          $ext = if ($env:TARGET -like '*-msvc') { '.exe' } else { '' }
+          $exe = "$env:CARGO_TARGET_DIR/$env:TARGET/release/haidass-pdf-translate$ext"
+          $out = & $exe --help
+          if ($LASTEXITCODE -ne 0 -or ($out -join "`n") -notmatch 'Usage:') {
+            throw 'haidass-pdf-translate --help failed'
+          }
+      - name: Package engine archive
+        run: |
+          $argsForTag = @()
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -like 'pdf-translate-engine-v*') {
+            $argsForTag = @('--tag', $env:GITHUB_REF_NAME)
+          }
+          $binDir = "$env:CARGO_TARGET_DIR/$env:TARGET/release"
+          python tools/pdf-translate/package.py engine --out dist/pdf-translate/engine --target $env:TARGET --bin-dir $binDir --revision $env:GITHUB_SHA @argsForTag
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdf-translate-engine-${{ matrix.target }}
+          path: dist/pdf-translate/engine/*
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish PDF Translate engine release
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'pdf-translate-engine-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pdf-translate-engine-*
+          path: dist
+          merge-multiple: true
+      - name: Verify checksums and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GH_PROMPT_DISABLED: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum --check --strict ./*.sha256
+          version="${GITHUB_REF_NAME#pdf-translate-engine-v}"
+          gh release create "$GITHUB_REF_NAME" ./* --repo "$GH_REPO" --verify-tag --latest=false \
+            --title "HAIDASS PDF Translate Engine $version" \
+            --notes "100% pure-Rust zero-dynamic-library PDF layout analysis (DocLayout-YOLO), formula-preserving extraction, and CJK re-typesetting engine. See [pdf-translate/README.md](https://github.com/$GH_REPO/blob/$GITHUB_REF_NAME/pdf-translate/README.md)."

@@ -1,6 +1,6 @@
 # Haidass_rs
 
-Local Rust inference engines for image synthesis, text-to-speech, speech recognition, and text embeddings. The engines load their model files at runtime.
+Local Rust inference engines for image synthesis, text-to-speech, speech recognition, text embeddings, and layout-preserving PDF translation. The engines load their model files at runtime.
 
 | Engine | Entry point | Model files |
 | --- | --- | --- |
@@ -8,6 +8,7 @@ Local Rust inference engines for image synthesis, text-to-speech, speech recogni
 | [Speech synthesis](#speech-synthesis) | `umeko-local` | GPT-SoVITS `.gsvpack` / `.refpack` |
 | [Speech recognition](#speech-recognition) | `haidass-asr` | X-ASR INT8 model files |
 | [Text embeddings](#text-embeddings) | `haidass-embed` | Qwen3-Embedding-4B BF16 Safetensors or INT8 `.himg` |
+| [PDF layout & translation](#pdf-layout--translation) | `haidass-pdf-translate` | `doclayout_yolo_docstructbench_imgsz1024.onnx` |
 
 ## Downloads
 
@@ -91,6 +92,10 @@ See the [TTS guide](tts/README.md#准备模型) for the required voice and base 
 file transcription of mixed Mandarin and English on Windows, macOS (Intel
 and Apple Silicon), and Linux. ASR binaries and the shared X-ASR INT8 weights
 are versioned and released independently from the image engine.
+
+## PDF layout & translation
+
+[HAIDASS PDF Translate](pdf-translate/README.md) is a 100% pure-Rust, zero-dynamic-library local CPU engine for layout-preserving academic PDF translation workflows. It runs `doclayout_yolo_docstructbench_imgsz1024.onnx` directly in Rust (no ONNX Runtime, no PDFium, no Python), extracts multi-column text with `{vN}` inline formula protection, and re-typesets externally translated text (from an intranet LLM or [the PDF translation skill](skills/haidass-pdf-translate/SKILL.md)) into subsetted-CJK `-mono.pdf` and `-dual.pdf` outputs.
 
 ## Image synthesis
 

@@ -1,0 +1,32 @@
+[package]
+name = "haidass-pdf-translate"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4", features = ["derive"] }
+flate2 = "1.1"
+hayro = "0.9.0"
+hayro-interpret = "0.9.0"
+hayro-syntax = "0.9.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+lopdf = "0.48.0"
+memmap2 = "0.9"
+rayon = "1.10"
+regex = "1.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subsetter = "0.2.6"
+ttf-parser = "0.25.1"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+matrixmultiply = "0.3.11"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "none"

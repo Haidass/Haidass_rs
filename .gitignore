@@ -19,3 +19,6 @@ __pycache__/
 /tts/export/.pytest_cache/
 /tts/export/downloads/
 /tts/export/dist/
+
+/pdf-translate/target/
+._*
