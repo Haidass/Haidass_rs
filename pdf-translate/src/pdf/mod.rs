@@ -9,7 +9,7 @@ pub mod rebuild;
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::layout::{BBox, DetectConfig, DocLayoutModel, LayoutBox};
 use crate::pdf::extract::extract_page_glyphs;
-use crate::pdf::font::LoadedFont;
+use crate::pdf::font::FontChain;
 use crate::pdf::paragraph::{ParagraphBlock, build_page_paragraphs};
 use crate::pdf::raster::render_page_rgb;
 use crate::pdf::rebuild::{RebuildOptions, rebuild_pdf};
@@ -216,14 +216,9 @@ pub fn render_translated(
     translations: &HashMap<String, String>,
     font_path: Option<&Path>,
     font_index: u32,
+    fallback_fonts: &[PathBuf],
     options: &RebuildOptions,
 ) -> Result<()> {
-    let font = match font_path {
-        Some(p) => LoadedFont::from_file(p, font_index)?,
-        None => {
-            let (auto_path, auto_idx) = LoadedFont::discover_system_cjk()?;
-            LoadedFont::from_file(&auto_path, auto_idx)?
-        }
-    };
-    rebuild_pdf(pdf_path, &plan.blocks, translations, &font, options)
+    let fonts = FontChain::load(font_path, font_index, fallback_fonts)?;
+    rebuild_pdf(pdf_path, &plan.blocks, translations, &fonts, options)
 }

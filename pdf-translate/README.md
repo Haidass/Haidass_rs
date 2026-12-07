@@ -22,10 +22,10 @@ Following the same security boundary as [HAIDASS ASR](../asr/README.md), this en
 
 ## Downloads & Model Weights
 
-Prebuilt pure-Rust binaries (Windows x64, macOS Apple Silicon, macOS Intel, Linux x64), the archived DocLayout-YOLO ONNX weights, and the Agent Skill ZIP are all published together under the [`pdf-translate-v0.1.0`](https://github.com/Haidass/Haidass_rs/releases/tag/pdf-translate-v0.1.0) release (with `.sha256` checksums for every file):
+Prebuilt pure-Rust binaries (Windows x64, macOS Apple Silicon, macOS Intel, Linux x64), the archived DocLayout-YOLO ONNX weights, and the Agent Skill ZIP are all published together under the [`pdf-translate-v0.1.1`](https://github.com/Haidass/Haidass_rs/releases/tag/pdf-translate-v0.1.1) release (with `.sha256` checksums for every file):
 
 - **Model file**: `doclayout_yolo_docstructbench_imgsz1024.onnx` (71.8 MB, shared across all platforms)
-- **Archived mirror (recommended)**: `https://github.com/Haidass/Haidass_rs/releases/download/pdf-translate-v0.1.0/doclayout_yolo_docstructbench_imgsz1024.onnx`
+- **Archived mirror (recommended)**: `https://github.com/Haidass/Haidass_rs/releases/download/pdf-translate-v0.1.1/doclayout_yolo_docstructbench_imgsz1024.onnx`
 - **Upstream Hugging Face source**: `https://huggingface.co/wybxc/DocLayout-YOLO-DocStructBench-onnx/resolve/main/doclayout_yolo_docstructbench_imgsz1024.onnx`
 - **SHA-256**: `fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21`
 

@@ -50,6 +50,8 @@ enum Request {
         #[serde(default)]
         font_index: u32,
         #[serde(default)]
+        fallback_fonts: Vec<PathBuf>,
+        #[serde(default)]
         output_mono: Option<PathBuf>,
         #[serde(default)]
         output_dual: Option<PathBuf>,
@@ -209,6 +211,7 @@ pub fn serve(model: &DocLayoutModel, load_ms: f64) -> Result<()> {
                 translations,
                 font,
                 font_index,
+                fallback_fonts,
                 output_mono,
                 output_dual,
                 mask_original,
@@ -219,7 +222,15 @@ pub fn serve(model: &DocLayoutModel, load_ms: f64) -> Result<()> {
                     output_mono: output_mono.clone(),
                     output_dual: output_dual.clone(),
                 };
-                match render_translated(&pdf, &plan, &translations, font.as_deref(), font_index, &opts) {
+                match render_translated(
+                    &pdf,
+                    &plan,
+                    &translations,
+                    font.as_deref(),
+                    font_index,
+                    &fallback_fonts,
+                    &opts,
+                ) {
                     Ok(()) => emit(
                         &mut writer,
                         Event::Rendered {

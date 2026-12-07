@@ -1,7 +1,7 @@
 //! Pure-Rust CJK TrueType/OpenType font loading, glyph measurement, subsetting (`subsetter`),
 //! PDF Type0/CIDFont + ToUnicode CMap embedding, and CJK/Latin line wrapping.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,13 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use subsetter::{GlyphRemapper, subset};
-use ttf_parser::Face;
+use ttf_parser::{Face, fonts_in_collection};
+
+/// Probe symbols used to score math/symbol faces inside `.ttc` collections and verify coverage.
+const MATH_PROBE_CHARS: &[char] = &[
+    '⊺', '∗', '⊤', 'ℝ', '∂', '∇', '∑', '∏', '⊕', '⊗', '⟨', '⟩', '√', '−', '∈', '∞', 'α', 'β',
+    'θ', 'π',
+];
 
 #[derive(Debug, Clone)]
 pub struct LoadedFont {
@@ -30,6 +36,112 @@ impl LoadedFont {
         let bytes = fs::read(path)
             .with_context(|| format!("cannot read font file {}", path.display()))?;
         Self::from_bytes(bytes, face_index)
+    }
+
+    /// Load a fallback math/symbol font from `path`, automatically selecting the face index inside
+    /// a `.ttc`/`.otc` collection that best covers mathematical symbols (e.g. `Cambria Math` inside
+    /// Windows `cambria.ttc`) and can be subsetted by `subsetter`.
+    pub fn from_file_best_math_face(path: &Path) -> Result<Self> {
+        let bytes = fs::read(path)
+            .with_context(|| format!("cannot read fallback font file {}", path.display()))?;
+        Self::from_bytes_best_math_face(bytes)
+            .with_context(|| format!("no usable math/symbol face in {}", path.display()))
+    }
+
+    /// Select the best subsettable math/symbol face from raw TrueType/OpenType or `.ttc` bytes.
+    pub fn from_bytes_best_math_face(bytes: Vec<u8>) -> Result<Self> {
+        let face_count = fonts_in_collection(&bytes).unwrap_or(1).max(1);
+        let mut best: Option<(usize, u32)> = None;
+
+        for idx in 0..face_count {
+            let Ok(face) = Face::parse(&bytes, idx) else {
+                continue;
+            };
+            if face.units_per_em() == 0 {
+                continue;
+            }
+            let probe_hits: Vec<u16> = MATH_PROBE_CHARS
+                .iter()
+                .filter_map(|&ch| face.glyph_index(ch).map(|g| g.0).filter(|&g| g != 0))
+                .collect();
+
+            // Verify subsetter can actually subset this face with a real glyph before accepting it.
+            let sample_gid = probe_hits
+                .first()
+                .copied()
+                .or_else(|| face.glyph_index('+').map(|g| g.0).filter(|&g| g != 0))
+                .or_else(|| face.glyph_index('A').map(|g| g.0).filter(|&g| g != 0));
+            let mut test_remap = GlyphRemapper::new();
+            test_remap.remap(0);
+            if let Some(gid) = sample_gid {
+                test_remap.remap(gid);
+            }
+            if subset(&bytes, idx, &test_remap).is_err() {
+                continue;
+            }
+
+            let is_math_named = face.names().into_iter().any(|n| {
+                n.is_unicode()
+                    && n.to_string()
+                        .is_some_and(|s| s.to_ascii_lowercase().contains("math"))
+            });
+            let score = probe_hits.len() * 10 + usize::from(is_math_named) * 5 + 1;
+            if best.is_none_or(|(best_score, _)| score > best_score) {
+                best = Some((score, idx));
+            }
+        }
+
+        let (_, best_idx) = best.ok_or_else(|| anyhow!("no subsettable face found in font"))?;
+        Self::from_bytes(bytes, best_idx)
+    }
+
+    /// Auto-discover platform math/symbol fallback fonts in priority order, skipping missing or
+    /// unsubsettable files.
+    pub fn discover_system_fallbacks() -> Vec<(PathBuf, LoadedFont)> {
+        let candidates: &[&str] = &[
+            // Windows math & symbol fonts (cambria.ttc auto-selects Cambria Math face)
+            "C:\\Windows\\Fonts\\cambria.ttc",
+            "C:\\Windows\\Fonts\\seguisym.ttf",
+            "C:\\Windows\\Fonts\\arialuni.ttf",
+            "C:\\Windows\\Fonts\\seguiemj.ttf",
+            // macOS math & symbol fonts
+            "/System/Library/Fonts/Supplemental/STIXTwoMath.otf",
+            "/Library/Fonts/STIXTwoMath.otf",
+            "/System/Library/Fonts/Supplemental/STIXGeneral.otf",
+            "/System/Library/Fonts/Apple Symbols.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "/Library/Fonts/Arial Unicode.ttf",
+            "/System/Library/Fonts/Menlo.ttc",
+            // Linux math & symbol fonts
+            "/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansMath-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSansMath-Regular.ttf",
+            "/usr/share/fonts/opentype/stix/STIXTwoMath-Regular.otf",
+            "/usr/share/fonts/truetype/stix/STIXTwoMath-Regular.otf",
+            "/usr/share/fonts/opentype/stix-word/STIXTwoMath-Regular.otf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+            "/usr/share/fonts/TTF/DejaVuSerif.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSerif.ttf",
+            "/usr/share/fonts/gnu-free/FreeSerif.ttf",
+        ];
+
+        let mut seen: HashSet<(PathBuf, u32)> = HashSet::new();
+        let mut out = Vec::new();
+        for &path_str in candidates {
+            let p = Path::new(path_str);
+            if !p.is_file() {
+                continue;
+            }
+            if let Ok(loaded) = Self::from_file_best_math_face(p) {
+                let canon = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                if seen.insert((canon, loaded.face_index)) {
+                    out.push((p.to_path_buf(), loaded));
+                }
+            }
+        }
+        out
     }
 
     pub fn from_bytes(bytes: Vec<u8>, face_index: u32) -> Result<Self> {
@@ -110,7 +222,11 @@ impl LoadedFont {
 
     pub fn glyph_id(&self, ch: char) -> Option<u16> {
         let face = Face::parse(&self.bytes, self.face_index).ok()?;
-        face.glyph_index(ch).map(|g| g.0)
+        face.glyph_index(ch).map(|g| g.0).filter(|&gid| gid != 0)
+    }
+
+    pub fn has_glyph(&self, ch: char) -> bool {
+        self.glyph_id(ch).is_some()
     }
 
     /// Return horizontal advance width of `ch` in PDF points at `font_size`.
@@ -118,7 +234,7 @@ impl LoadedFont {
         let Ok(face) = Face::parse(&self.bytes, self.face_index) else {
             return default_char_width(ch, font_size);
         };
-        let Some(gid) = face.glyph_index(ch) else {
+        let Some(gid) = face.glyph_index(ch).filter(|g| g.0 != 0) else {
             return default_char_width(ch, font_size);
         };
         let adv = face.glyph_hor_advance(gid).unwrap_or(self.units_per_em / 2);
@@ -134,6 +250,7 @@ impl LoadedFont {
             .map(|ch| {
                 let adv = face
                     .glyph_index(ch)
+                    .filter(|g| g.0 != 0)
                     .and_then(|g| face.glyph_hor_advance(g))
                     .unwrap_or_else(|| {
                         if is_cjk_char(ch) {
@@ -144,6 +261,218 @@ impl LoadedFont {
                     });
                 adv as f32 * scale
             })
+            .sum()
+    }
+}
+
+/// Safe ASCII/Latin fallback mapping triggered ONLY when a character is missing (`gid == 0`)
+/// from both the primary CJK font and every configured fallback font.
+pub fn safe_ascii_fallback(ch: char) -> Option<&'static str> {
+    match ch {
+        '\u{2217}' => Some("*"),      // ∗ asterisk operator
+        '\u{2212}' => Some("-"),      // − minus sign
+        '\u{2013}' => Some("-"),      // – en dash
+        '\u{2014}' => Some("--"),     // — em dash
+        '\u{22BA}' | '\u{22A4}' => Some("T"), // ⊺ intercalate / ⊤ down tack (transpose)
+        '\u{22A5}' => Some("_|_"),    // ⊥ up tack (perpendicular)
+        '\u{211D}' => Some("R"),      // ℝ
+        '\u{2115}' => Some("N"),      // ℕ
+        '\u{2124}' => Some("Z"),      // ℤ
+        '\u{211A}' => Some("Q"),      // ℚ
+        '\u{2102}' => Some("C"),      // ℂ
+        '\u{27E8}' | '\u{2329}' => Some("<"), // ⟨
+        '\u{27E9}' | '\u{232A}' => Some(">"), // ⟩
+        '\u{00B7}' | '\u{22C5}' | '\u{2022}' => Some("."), // · ⋅ •
+        '\u{00D7}' => Some("x"),      // ×
+        '\u{2264}' => Some("<="),     // ≤
+        '\u{2265}' => Some(">="),     // ≥
+        '\u{2260}' => Some("!="),     // ≠
+        '\u{2248}' => Some("~="),     // ≈
+        '\u{2261}' => Some("=="),     // ≡
+        '\u{2192}' => Some("->"),     // →
+        '\u{2190}' => Some("<-"),     // ←
+        '\u{2194}' => Some("<->"),    // ↔
+        '\u{21D2}' => Some("=>"),     // ⇒
+        '\u{221E}' => Some("inf"),    // ∞
+        '\u{2208}' => Some("in"),     // ∈
+        '\u{2209}' => Some("not in"), // ∉
+        '\u{2211}' => Some("sum"),    // ∑
+        '\u{220F}' => Some("prod"),   // ∏
+        '\u{221A}' => Some("sqrt"),   // √
+        '\u{2202}' => Some("d"),      // ∂
+        '\u{2207}' => Some("grad"),   // ∇
+        '\u{2295}' => Some("(+)"),    // ⊕
+        '\u{2297}' => Some("(x)"),    // ⊗
+        '\u{2229}' => Some("^"),      // ∩
+        '\u{222A}' => Some("U"),      // ∪
+        '\u{2282}' | '\u{2286}' => Some("<="), // ⊂ ⊆
+        '\u{2200}' => Some("forall"), // ∀
+        '\u{2203}' => Some("exists"), // ∃
+        '\u{2205}' => Some("{}"),     // ∅
+        '\u{00B1}' => Some("+/-"),    // ±
+        '\u{2026}' | '\u{22EF}' => Some("..."), // … ⋯
+        '\u{2032}' => Some("'"),      // ′
+        '\u{2033}' => Some("''"),     // ″
+        _ => None,
+    }
+}
+
+/// A contiguous run of text assigned to a single font inside a [`FontChain`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyledRun {
+    /// `0` = primary CJK font; `1..` = 1-based index into `FontChain::fallbacks`.
+    pub font_id: usize,
+    pub text: String,
+}
+
+/// Ordered chain of one primary CJK font plus zero or more math/symbol fallback fonts.
+#[derive(Debug, Clone)]
+pub struct FontChain {
+    primary: LoadedFont,
+    fallbacks: Vec<LoadedFont>,
+}
+
+impl FontChain {
+    pub fn new(primary: LoadedFont, fallbacks: Vec<LoadedFont>) -> Self {
+        Self { primary, fallbacks }
+    }
+
+    pub fn from_primary(primary: LoadedFont) -> Self {
+        Self {
+            primary,
+            fallbacks: Vec::new(),
+        }
+    }
+
+    /// Load the primary CJK font (explicit or auto-discovered), followed by any explicit
+    /// `--fallback-font` paths and auto-discovered system math/symbol fallback fonts.
+    pub fn load(
+        primary_path: Option<&Path>,
+        primary_index: u32,
+        extra_fallbacks: &[PathBuf],
+    ) -> Result<Self> {
+        let (primary_file, primary) = match primary_path {
+            Some(p) => (p.to_path_buf(), LoadedFont::from_file(p, primary_index)?),
+            None => {
+                let (auto_path, auto_idx) = LoadedFont::discover_system_cjk()?;
+                let loaded = LoadedFont::from_file(&auto_path, auto_idx)?;
+                (auto_path, loaded)
+            }
+        };
+
+        let mut seen: HashSet<(PathBuf, u32)> = HashSet::new();
+        let primary_canon = fs::canonicalize(&primary_file).unwrap_or(primary_file);
+        seen.insert((primary_canon, primary.face_index));
+
+        let mut fallbacks = Vec::new();
+        for fb_path in extra_fallbacks {
+            let loaded = LoadedFont::from_file_best_math_face(fb_path)?;
+            let canon = fs::canonicalize(fb_path).unwrap_or_else(|_| fb_path.clone());
+            if seen.insert((canon, loaded.face_index)) {
+                fallbacks.push(loaded);
+            }
+        }
+
+        for (sys_path, loaded) in LoadedFont::discover_system_fallbacks() {
+            let canon = fs::canonicalize(&sys_path).unwrap_or(sys_path);
+            if seen.insert((canon, loaded.face_index)) {
+                fallbacks.push(loaded);
+            }
+        }
+
+        Ok(Self { primary, fallbacks })
+    }
+
+    pub fn primary(&self) -> &LoadedFont {
+        &self.primary
+    }
+
+    pub fn fallbacks(&self) -> &[LoadedFont] {
+        &self.fallbacks
+    }
+
+    pub fn font(&self, font_id: usize) -> &LoadedFont {
+        if font_id == 0 {
+            &self.primary
+        } else {
+            &self.fallbacks[font_id - 1]
+        }
+    }
+
+    /// Resolve which font in the chain has a non-`.notdef` glyph for `ch`.
+    fn find_font_for_char(&self, faces: &[Option<Face<'_>>], ch: char) -> Option<usize> {
+        for (idx, face_opt) in faces.iter().enumerate() {
+            if let Some(face) = face_opt
+                && face.glyph_index(ch).is_some_and(|g| g.0 != 0)
+            {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    fn parse_faces(&self) -> Vec<Option<Face<'_>>> {
+        let mut faces = Vec::with_capacity(1 + self.fallbacks.len());
+        faces.push(Face::parse(&self.primary.bytes, self.primary.face_index).ok());
+        for fb in &self.fallbacks {
+            faces.push(Face::parse(&fb.bytes, fb.face_index).ok());
+        }
+        faces
+    }
+
+    /// Split `text` into contiguous [`StyledRun`]s by checking `cmap` glyph coverage (`gid != 0`)
+    /// across primary -> fallback fonts, applying [`safe_ascii_fallback`] only if every font misses.
+    pub fn shape_runs(&self, text: &str) -> Vec<StyledRun> {
+        let faces = self.parse_faces();
+        let mut runs: Vec<StyledRun> = Vec::new();
+
+        let mut push_char = |font_id: usize, ch: char| {
+            if let Some(last) = runs.last_mut()
+                && last.font_id == font_id
+            {
+                last.text.push(ch);
+            } else {
+                runs.push(StyledRun {
+                    font_id,
+                    text: ch.to_string(),
+                });
+            }
+        };
+
+        for ch in text.chars() {
+            if let Some(fid) = self.find_font_for_char(&faces, ch) {
+                push_char(fid, ch);
+            } else if let Some(repl) = safe_ascii_fallback(ch) {
+                for rc in repl.chars() {
+                    let fid = self.find_font_for_char(&faces, rc).unwrap_or(0);
+                    push_char(fid, rc);
+                }
+            } else {
+                push_char(0, ch);
+            }
+        }
+
+        runs
+    }
+
+    /// Return horizontal advance width of a single logical character (or its safe fallback string)
+    /// using the actual font that will render it.
+    pub fn char_advance_pt(&self, ch: char, font_size: f32) -> f32 {
+        let mut buf = [0u8; 4];
+        let s = ch.encode_utf8(&mut buf);
+        self.text_width_pt(s, font_size)
+    }
+
+    /// Measure `text` in PDF points using each run's actual resolved font metrics.
+    pub fn text_width_pt(&self, text: &str, font_size: f32) -> f32 {
+        let runs = self.shape_runs(text);
+        self.runs_width_pt(&runs, font_size)
+    }
+
+    /// Measure already-shaped runs in PDF points using each run's resolved font metrics.
+    pub fn runs_width_pt(&self, runs: &[StyledRun], font_size: f32) -> f32 {
+        runs.iter()
+            .map(|r| self.font(r.font_id).text_width_pt(&r.text, font_size))
             .sum()
     }
 }
@@ -159,6 +488,17 @@ impl EmbeddedSubsetFont {
     /// Subset `font` to only the characters in `used_chars` and embed it into `doc`
     /// as a standard PDF Type0 (`Identity-H`) + CIDFont + `/ToUnicode` CMap.
     pub fn embed_into(doc: &mut Document, font: &LoadedFont, used_chars: &[char]) -> Result<Self> {
+        Self::embed_into_with_tag(doc, font, used_chars, "HDSUBA")
+    }
+
+    /// Subset `font` with an explicit 6-letter PDF subset prefix (e.g. `HDSUBA`, `HDSUBB`)
+    /// so multiple embedded fonts never collide on `/BaseFont`.
+    pub fn embed_into_with_tag(
+        doc: &mut Document,
+        font: &LoadedFont,
+        used_chars: &[char],
+        subset_prefix: &str,
+    ) -> Result<Self> {
         let face = Face::parse(&font.bytes, font.face_index)
             .map_err(|e| anyhow!("font parse failed: {e:?}"))?;
 
@@ -167,7 +507,7 @@ impl EmbeddedSubsetFont {
 
         let mut char_to_orig_gid: BTreeMap<char, u16> = BTreeMap::new();
         for &ch in used_chars {
-            if let Some(gid) = face.glyph_index(ch) {
+            if let Some(gid) = face.glyph_index(ch).filter(|g| g.0 != 0) {
                 remapper.remap(gid.0);
                 char_to_orig_gid.insert(ch, gid.0);
             }
@@ -206,7 +546,7 @@ impl EmbeddedSubsetFont {
         let font_file_id = doc.add_object(Stream::new(font_stream_dict, compressed_font));
 
         let scale_metric = |v: i16| -> i64 { ((f64::from(v) * 1000.0) / upem).round() as i64 };
-        let subset_tag = format!("HDSUB+{}", font.family_name);
+        let subset_tag = format!("{subset_prefix}+{}", font.family_name);
 
         let mut descriptor = Dictionary::new();
         descriptor.set("Type", Object::Name(b"FontDescriptor".to_vec()));
@@ -416,6 +756,17 @@ fn default_char_width(ch: char, font_size: f32) -> f32 {
 /// Wrap text into lines fitting within `max_width_pt` using real glyph advance widths.
 /// Respects CJK character breaks, Latin word boundaries, and simple kinsoku punctuation rules.
 pub fn wrap_text(font: &LoadedFont, text: &str, font_size: f32, max_width_pt: f32) -> Vec<String> {
+    let chain = FontChain::from_primary(font.clone());
+    wrap_text_with_chain(&chain, text, font_size, max_width_pt)
+}
+
+/// Multi-font aware text wrapping using each resolved run's actual font metrics.
+pub fn wrap_text_with_chain(
+    fonts: &FontChain,
+    text: &str,
+    font_size: f32,
+    max_width_pt: f32,
+) -> Vec<String> {
     let max_w = max_width_pt.max(font_size * 2.0);
     let mut lines = Vec::new();
 
@@ -429,7 +780,7 @@ pub fn wrap_text(font: &LoadedFont, text: &str, font_size: f32, max_width_pt: f3
         let mut current_w = 0.0f32;
 
         for tok in tokens {
-            let tok_w = font.text_width_pt(&tok, font_size);
+            let tok_w = fonts.text_width_pt(&tok, font_size);
             if current.is_empty() {
                 if tok == " " {
                     continue;
@@ -440,7 +791,7 @@ pub fn wrap_text(font: &LoadedFont, text: &str, font_size: f32, max_width_pt: f3
                 } else {
                     // Break oversized unbreakable token character by character.
                     for ch in tok.chars() {
-                        let cw = font.char_advance_pt(ch, font_size);
+                        let cw = fonts.char_advance_pt(ch, font_size);
                         if !current.is_empty() && current_w + cw > max_w {
                             lines.push(std::mem::take(&mut current));
                             current_w = 0.0;
@@ -470,7 +821,7 @@ pub fn wrap_text(font: &LoadedFont, text: &str, font_size: f32, max_width_pt: f3
                         current_w = tok_w;
                     } else {
                         for ch in tok.chars() {
-                            let cw = font.char_advance_pt(ch, font_size);
+                            let cw = fonts.char_advance_pt(ch, font_size);
                             if !current.is_empty() && current_w + cw > max_w {
                                 lines.push(std::mem::take(&mut current));
                                 current_w = 0.0;
@@ -529,6 +880,26 @@ pub fn fit_wrapped_text(
     box_width: f32,
     box_height: f32,
 ) -> (f32, f32, Vec<String>) {
+    let chain = FontChain::from_primary(font.clone());
+    fit_wrapped_text_with_chain(
+        &chain,
+        text,
+        base_size,
+        base_line_height,
+        box_width,
+        box_height,
+    )
+}
+
+/// Multi-font aware auto-fit wrapping using [`FontChain`] metrics.
+pub fn fit_wrapped_text_with_chain(
+    fonts: &FontChain,
+    text: &str,
+    base_size: f32,
+    base_line_height: f32,
+    box_width: f32,
+    box_height: f32,
+) -> (f32, f32, Vec<String>) {
     let ratio = (base_line_height / base_size.max(1.0)).clamp(1.12, 1.55);
     let max_h = (box_height + base_size * 0.45).max(base_size * 1.3);
     let mut size = base_size;
@@ -536,7 +907,7 @@ pub fn fit_wrapped_text(
 
     loop {
         let lh = size * ratio;
-        let lines = wrap_text(font, text, size, box_width);
+        let lines = wrap_text_with_chain(fonts, text, size, box_width);
         let needed_h = lines.len() as f32 * lh;
         if needed_h <= max_h || size <= min_size + 0.05 {
             return (size, lh, lines);

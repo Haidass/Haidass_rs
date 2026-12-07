@@ -91,6 +91,9 @@ enum Command {
         /// Font face index inside a `.ttc` / `.otc` collection (default: 0).
         #[arg(long, default_value_t = 0)]
         font_index: u32,
+        /// Optional math/symbol fallback font file(s) (repeatable; auto-discovered when omitted).
+        #[arg(long = "fallback-font", value_name = "PATH")]
+        fallback_fonts: Vec<PathBuf>,
         /// Output path for the translated mono PDF.
         #[arg(long)]
         output_mono: Option<PathBuf>,
@@ -200,6 +203,7 @@ fn main() -> Result<()> {
             translations,
             font,
             font_index,
+            fallback_fonts,
             output_mono,
             output_dual,
             no_mask,
@@ -224,6 +228,7 @@ fn main() -> Result<()> {
                 &trans_map,
                 font.as_deref(),
                 font_index,
+                &fallback_fonts,
                 &options,
             )
         }

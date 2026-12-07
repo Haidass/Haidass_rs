@@ -11,14 +11,14 @@ This skill orchestrates a strictly offline, layout-preserving PDF translation pi
 
 Look for `haidass-pdf-translate` (or `haidass-pdf-translate.exe` on Windows) and `doclayout_yolo_docstructbench_imgsz1024.onnx` in `~/.haidass/pdf-translate/` (or alongside this skill / on `PATH`).
 
-If either file is missing and the machine has internet access, pull the verified assets from the official Release (`https://github.com/Haidass/Haidass_rs/releases/tag/pdf-translate-v0.1.0`) and **verify every `.sha256` before extracting**:
+If either file is missing (or if the local binary is an older `v0.1.0` build without multi-font math fallback — check `"<engine_path>" --version`) and the machine has internet access, pull the verified assets from the official Release (`https://github.com/Haidass/Haidass_rs/releases/tag/pdf-translate-v0.1.1`) and **verify every `.sha256` before extracting**:
 
-- **Windows x64**: `https://github.com/Haidass/Haidass_rs/releases/download/pdf-translate-v0.1.0/haidass-pdf-translate-v0.1.0-x86_64-pc-windows-msvc.zip` (+ `.sha256`)
-- **macOS Apple Silicon (arm64)**: `https://github.com/Haidass/Haidass_rs/releases/download/pdf-translate-v0.1.0/haidass-pdf-translate-v0.1.0-aarch64-apple-darwin.tar.gz` (+ `.sha256`)
-- **macOS Intel (x64)**: `https://github.com/Haidass/Haidass_rs/releases/download/pdf-translate-v0.1.0/haidass-pdf-translate-v0.1.0-x86_64-apple-darwin.tar.gz` (+ `.sha256`)
-- **Linux x64**: `https://github.com/Haidass/Haidass_rs/releases/download/pdf-translate-v0.1.0/haidass-pdf-translate-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` (+ `.sha256`)
+- **Windows x64**: `https://github.com/Haidass/Haidass_rs/releases/download/pdf-translate-v0.1.1/haidass-pdf-translate-v0.1.1-x86_64-pc-windows-msvc.zip` (+ `.sha256`)
+- **macOS Apple Silicon (arm64)**: `https://github.com/Haidass/Haidass_rs/releases/download/pdf-translate-v0.1.1/haidass-pdf-translate-v0.1.1-aarch64-apple-darwin.tar.gz` (+ `.sha256`)
+- **macOS Intel (x64)**: `https://github.com/Haidass/Haidass_rs/releases/download/pdf-translate-v0.1.1/haidass-pdf-translate-v0.1.1-x86_64-apple-darwin.tar.gz` (+ `.sha256`)
+- **Linux x64**: `https://github.com/Haidass/Haidass_rs/releases/download/pdf-translate-v0.1.1/haidass-pdf-translate-v0.1.1-x86_64-unknown-linux-gnu.tar.gz` (+ `.sha256`)
 - **DocLayout-YOLO ONNX weights (all platforms, 71.8 MB)**:
-  - `https://github.com/Haidass/Haidass_rs/releases/download/pdf-translate-v0.1.0/doclayout_yolo_docstructbench_imgsz1024.onnx` (+ `.sha256`)
+  - `https://github.com/Haidass/Haidass_rs/releases/download/pdf-translate-v0.1.1/doclayout_yolo_docstructbench_imgsz1024.onnx` (+ `.sha256`)
   - Pinned SHA-256: `fece9af02f618b603ff7921ccec6861d13e7e1f9830e091dfb7e8ad9311e5b21`
 
 Keep both files in `~/.haidass/pdf-translate/` (with `chmod +x` on macOS/Linux) and delete only temporary download archives. Once stored locally, all future runs work 100% offline.
@@ -68,7 +68,7 @@ Rules:
   --output-dual "<output_dir>/<stem>-zh-dual.pdf"
 ```
 
-Pass `--font "<path/to/NotoSansSC-Regular.ttf>"` if you want a specific CJK typeface rather than the auto-discovered system CJK font.
+Pass `--font "<path/to/NotoSansSC-Regular.ttf>"` if you want a specific CJK typeface rather than the auto-discovered system CJK font. Math/symbol fallback fonts (e.g. Cambria Math, Segoe UI Symbol, STIXTwoMath, NotoSansMath, DejaVuSans) are auto-discovered per platform; you can also pass one or more `--fallback-font "<path>"` flags explicitly in minimal/container environments.
 
 ## Verification
 

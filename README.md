@@ -15,7 +15,7 @@ Local Rust inference engines for image synthesis, text-to-speech, speech recogni
 - [Umeko Providers](https://github.com/Haidass/Haidass_rs/releases/latest) for image generation, TTS, and speech recognition. Includes the TTS engines and voice-cloning assets.
 - [Rust engines and embedding Provider ZIPs](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.4.0) for Apple Silicon macOS, Windows x64, and Linux x64.
 - [Offline All-in-One packages](https://github.com/Haidass/Haidass_rs/releases/tag/umeko-all-in-one-packages) for image generation, TTS, speech recognition, and embeddings.
-- [Standalone PDF layout & translation engine, ONNX weights, and Skill](https://github.com/Haidass/Haidass_rs/releases/tag/pdf-translate-v0.1.0) for Windows x64, macOS (Apple Silicon & Intel), and Linux x64.
+- [Standalone PDF layout & translation engine, ONNX weights, and Skill](https://github.com/Haidass/Haidass_rs/releases/tag/pdf-translate-v0.1.1) for Windows x64, macOS (Apple Silicon & Intel), and Linux x64.
 - [Standalone image weights](docs/model-weights.md) and [standalone ASR engine and weights](asr/README.md).
 
 ## Text embeddings
