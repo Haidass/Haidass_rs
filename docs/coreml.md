@@ -4,7 +4,7 @@ Use macOS 15 or newer and a native arm64 terminal with the macOS Command Line To
 
 ## Export and run
 
-The macOS arm64 [engine archive](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.4.0) includes the Core ML backend. Run the commands below from the extracted directory and use `./haidass-infer` as the executable. In a source checkout, build with `cargo build --locked --release --features coreml` and use `./target/release/haidass-infer`.
+The macOS arm64 [engine archive](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.5.0) includes the Core ML backend. Run the commands below from the extracted directory and use `./haidass-infer` as the executable. In a source checkout, build with `cargo build --locked --release --features coreml` and use `./target/release/haidass-infer`.
 
 Export a fixed-shape Core ML program from your local weight bundle. The exporter uses Python and Core ML Tools. The inference binary loads the compiled programs directly from macOS.
 

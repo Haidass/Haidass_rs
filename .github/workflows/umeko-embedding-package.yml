@@ -7,7 +7,7 @@ name: Package Umeko Embedding All-in-One
         description: Verified engine release tag with all three embedding Provider ZIPs
         type: string
         required: true
-        default: engine-v0.4.0
+        default: engine-v0.5.0
 
 permissions:
   contents: write

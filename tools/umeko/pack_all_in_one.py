@@ -12,7 +12,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 RELEASES = "https://github.com/Haidass/Haidass_rs/releases"
-ENGINE = "engine-v0.4.0"
+ENGINE = "engine-v0.5.0"
 PROVIDER = "haidass-image-q8-umeko-provider-latest.zip"
 PROVIDER_HASH = "a98d1281d6b7155600ed2833d658d91f49628d906cc290f9e268e0297420883e"
 ENGINE_ASSETS = {
