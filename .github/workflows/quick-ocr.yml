@@ -1,0 +1,75 @@
+name: Quick OCR CI
+
+'on':
+  pull_request:
+    paths: ['quick-ocr/**', '.github/workflows/quick-ocr.yml']
+  push:
+    branches: ['main']
+    paths: ['quick-ocr/**', '.github/workflows/quick-ocr.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Build and test Quick OCR (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            suffix: ''
+          - runner: ubuntu-24.04
+            suffix: ''
+          - runner: windows-2022
+            suffix: '.exe'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Extract the pinned models from the published wheel
+        run: |
+          python - <<'PY'
+          import hashlib
+          import io
+          import os
+          from pathlib import Path
+          import urllib.request
+          import zipfile
+
+          url = ("https://files.pythonhosted.org/packages/59/07/"
+                 "203065283bba0c5e9c10af3602dc25ab3e59ee54dc2d1d22c8faeabf5ed8/"
+                 "rapidocr-3.10.0-py3-none-any.whl")
+          with urllib.request.urlopen(url, timeout=90) as response:
+              wheel = response.read()
+          assert hashlib.sha256(wheel).hexdigest() == (
+              "2fc34e26cd0f48514804a94f8832283039c7334076bff60768b1fed9ad068050"
+          )
+          out = Path(os.environ["RUNNER_TEMP"]) / "quick-ocr-models"
+          out.mkdir(exist_ok=True)
+          with zipfile.ZipFile(io.BytesIO(wheel)) as archive:
+              for model in ("PP-OCRv6_det_small.onnx", "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+                            "PP-OCRv6_rec_small.onnx"):
+                  (out / model).write_bytes(archive.read("rapidocr/models/" + model))
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as context:
+              context.write(f"HAIDASS_QUICK_OCR_MODEL_DIR={out}\n")
+          PY
+      - name: Test and build the single-file executable
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo +1.100.0 test --locked --release --manifest-path quick-ocr/Cargo.toml --features embed-models
+          cargo +1.100.0 build --locked --release --manifest-path quick-ocr/Cargo.toml --features embed-models
+      - name: Check the embedded ONNX runtime and models
+        env:
+          QUICK_OCR_SUFFIX: ${{ matrix.suffix }}
+        run: |
+          ./quick-ocr/target/release/haidass-quick-ocr"$QUICK_OCR_SUFFIX" --check --verbose

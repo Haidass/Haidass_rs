@@ -23,4 +23,5 @@ __pycache__/
 
 /pdf-translate/target/
 /ocr/target/
+/quick-ocr/target/
 ._*

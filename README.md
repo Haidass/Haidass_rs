@@ -4,7 +4,7 @@
 
 # Haidass_rs
 
-Local Rust inference engines for image synthesis, text-to-speech, speech recognition, text embeddings, machine translation, layout-preserving PDF translation, and document OCR. The engines load their model files at runtime.
+Local Rust inference engines for image synthesis, text-to-speech, speech recognition, text embeddings, machine translation, layout-preserving PDF translation, and OCR.
 
 | Engine | Entry point | Model files |
 | --- | --- | --- |
@@ -14,6 +14,7 @@ Local Rust inference engines for image synthesis, text-to-speech, speech recogni
 | [Text embeddings](#text-embeddings) | `haidass-embed` | Qwen3-Embedding-4B BF16 Safetensors or INT8 `.himg` |
 | [Machine translation](#machine-translation) | `haidass-mt` | Hy-MT3-1.8B (or Hy-MT2/HY-MT1.5 1.8B) BF16 / INT8 / INT4 `.himg` |
 | [PDF layout & translation](#pdf-layout--translation) | `haidass-pdf-translate` | `doclayout_yolo_docstructbench_imgsz1024.onnx` |
+| [Quick OCR](#quick-ocr) | `haidass-quick-ocr` | PP-OCRv6 Small and angle classifier, optionally embedded |
 | [Document OCR prototype](#document-ocr) | `haidass-ocr` | Xiaomi-OCR-0 language GGUF and vision projector GGUF |
 
 ## Downloads
@@ -23,6 +24,10 @@ Local Rust inference engines for image synthesis, text-to-speech, speech recogni
 - [Offline All-in-One packages](https://github.com/Haidass/Haidass_rs/releases/tag/umeko-all-in-one-packages) for image generation, TTS, speech recognition, and embeddings.
 - [Standalone PDF layout & translation engine, ONNX weights, and Skill](https://github.com/Haidass/Haidass_rs/releases/tag/pdf-translate-v0.1.1) for Windows x64, macOS (Apple Silicon & Intel), and Linux x64.
 - [Standalone image weights](docs/model-weights.md) and [standalone ASR engine and weights](asr/README.md).
+
+## Quick OCR
+
+The [Quick OCR engine](quick-ocr/README.md) packages the models used by Umeko Cowork Quick OCR into an offline CPU executable. It runs PP-OCRv6 detection and recognition with the mobile 180° classifier and emits Quick OCR JSON. The single-file build includes ONNX Runtime and the three models.
 
 ## Document OCR
 
