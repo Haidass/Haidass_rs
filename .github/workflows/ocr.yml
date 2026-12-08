@@ -1,0 +1,36 @@
+name: OCR CI
+
+'on':
+  pull_request:
+    paths:
+      - 'ocr/**'
+      - '.github/workflows/ocr.yml'
+  push:
+    branches: ['main']
+    paths:
+      - 'ocr/**'
+      - '.github/workflows/ocr.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-cpu:
+    name: Build OCR on Apple Silicon
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      GGML_METAL: 'OFF'
+      GGML_ACCELERATE: 'ON'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build locked dependencies and CPU executable
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo +1.100.0 build --locked --release --manifest-path ocr/Cargo.toml
+      - name: Smoke-test CLI
+        run: ./ocr/target/release/haidass-ocr --help

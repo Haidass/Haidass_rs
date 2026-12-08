@@ -4,7 +4,7 @@
 
 # Haidass_rs
 
-Local Rust inference engines for image synthesis, text-to-speech, speech recognition, text embeddings, machine translation, and layout-preserving PDF translation. The engines load their model files at runtime.
+Local Rust inference engines for image synthesis, text-to-speech, speech recognition, text embeddings, machine translation, layout-preserving PDF translation, and document OCR. The engines load their model files at runtime.
 
 | Engine | Entry point | Model files |
 | --- | --- | --- |
@@ -14,6 +14,7 @@ Local Rust inference engines for image synthesis, text-to-speech, speech recogni
 | [Text embeddings](#text-embeddings) | `haidass-embed` | Qwen3-Embedding-4B BF16 Safetensors or INT8 `.himg` |
 | [Machine translation](#machine-translation) | `haidass-mt` | Hy-MT3-1.8B (or Hy-MT2/HY-MT1.5 1.8B) BF16 / INT8 / INT4 `.himg` |
 | [PDF layout & translation](#pdf-layout--translation) | `haidass-pdf-translate` | `doclayout_yolo_docstructbench_imgsz1024.onnx` |
+| [Document OCR prototype](#document-ocr) | `haidass-ocr` | Xiaomi-OCR-0 language GGUF and vision projector GGUF |
 
 ## Downloads
 
@@ -22,6 +23,10 @@ Local Rust inference engines for image synthesis, text-to-speech, speech recogni
 - [Offline All-in-One packages](https://github.com/Haidass/Haidass_rs/releases/tag/umeko-all-in-one-packages) for image generation, TTS, speech recognition, and embeddings.
 - [Standalone PDF layout & translation engine, ONNX weights, and Skill](https://github.com/Haidass/Haidass_rs/releases/tag/pdf-translate-v0.1.1) for Windows x64, macOS (Apple Silicon & Intel), and Linux x64.
 - [Standalone image weights](docs/model-weights.md) and [standalone ASR engine and weights](asr/README.md).
+
+## Document OCR
+
+The [standalone OCR prototype](ocr/README.md) runs Xiaomi-OCR-0 locally on an Apple Silicon CPU. It extracts text and parses document images into Markdown with OTSL tables and LaTeX formulas. The Rust library and CLI use llama.cpp's CPU kernels via native bindings. Build the prototype separately and supply the two GGUF files at runtime.
 
 ## Machine translation
 

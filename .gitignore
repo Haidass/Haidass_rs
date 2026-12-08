@@ -5,6 +5,7 @@
 /dist/
 *.himg
 *.safetensors
+*.gguf
 *.pdb
 *.log
 .env*
@@ -21,4 +22,5 @@ __pycache__/
 /tts/export/dist/
 
 /pdf-translate/target/
+/ocr/target/
 ._*
