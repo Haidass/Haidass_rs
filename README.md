@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/haidass_rs_logo.png" alt="Haidass_rs" width="460" />
+</p>
+
 # Haidass_rs
 
 Local Rust inference engines for image synthesis, text-to-speech, speech recognition, text embeddings, and layout-preserving PDF translation. The engines load their model files at runtime.
