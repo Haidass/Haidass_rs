@@ -1,0 +1,1 @@
+# No third-party Python packages required; uses only Python stdlib + umeko_provider_sdk.

@@ -4,7 +4,7 @@
 
 # Haidass_rs
 
-Local Rust inference engines for image synthesis, text-to-speech, speech recognition, text embeddings, and layout-preserving PDF translation. The engines load their model files at runtime.
+Local Rust inference engines for image synthesis, text-to-speech, speech recognition, text embeddings, machine translation, and layout-preserving PDF translation. The engines load their model files at runtime.
 
 | Engine | Entry point | Model files |
 | --- | --- | --- |
@@ -12,15 +12,46 @@ Local Rust inference engines for image synthesis, text-to-speech, speech recogni
 | [Speech synthesis](#speech-synthesis) | `umeko-local` | GPT-SoVITS `.gsvpack` / `.refpack` |
 | [Speech recognition](#speech-recognition) | `haidass-asr` | X-ASR INT8 model files |
 | [Text embeddings](#text-embeddings) | `haidass-embed` | Qwen3-Embedding-4B BF16 Safetensors or INT8 `.himg` |
+| [Machine translation](#machine-translation) | `haidass-mt` | Hy-MT3-1.8B (or Hy-MT2/HY-MT1.5 1.8B) BF16 / INT8 / INT4 `.himg` |
 | [PDF layout & translation](#pdf-layout--translation) | `haidass-pdf-translate` | `doclayout_yolo_docstructbench_imgsz1024.onnx` |
 
 ## Downloads
 
 - [Umeko Providers](https://github.com/Haidass/Haidass_rs/releases/latest) for image generation, TTS, and speech recognition. Includes the TTS engines and voice-cloning assets.
-- [Rust engines and embedding Provider ZIPs](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.4.0) for Apple Silicon macOS, Windows x64, and Linux x64.
+- [Rust engines, embedding & Hy-MT3 LLM Provider ZIPs, and batch translation Skill](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.5.0) for Apple Silicon macOS, Windows x64, and Linux x64.
 - [Offline All-in-One packages](https://github.com/Haidass/Haidass_rs/releases/tag/umeko-all-in-one-packages) for image generation, TTS, speech recognition, and embeddings.
 - [Standalone PDF layout & translation engine, ONNX weights, and Skill](https://github.com/Haidass/Haidass_rs/releases/tag/pdf-translate-v0.1.1) for Windows x64, macOS (Apple Silicon & Intel), and Linux x64.
 - [Standalone image weights](docs/model-weights.md) and [standalone ASR engine and weights](asr/README.md).
+
+## Machine translation
+
+`haidass-mt` runs [Tencent Hy-MT3-1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B) (and compatible `HunYuanDenseV1ForCausalLM` 1.8B models such as `Hy-MT2-1.8B` and `HY-MT1.5-1.8B`) locally on CPU (x86 AVX-512/AVX2 VNNI) and Apple Silicon (NEON SDOT/USDOT & Accelerate). It supports BF16 Safetensors, INT8 (`Q8K128`, ~2.0 GB), and INT4 (`Q4K128`, ~1.28 GB) checkpoints, with two workflows:
+
+1. **Umeko Desktop LLM Provider (`haidass-hy-mt3-<platform>.zip`)**: streaming chat/translation provider matching the embedding provider layout (`chat --stream`).
+2. **Large-batch translation CLI & Umeko Skill (`haidass-mt-batch-skill.zip`)**: length-sorted micro-batching with true batched KV-cache decode (`--batch-size 1..128`), glossary constraints, and JSON/JSONL I/O.
+
+```sh
+cargo build --locked --release --bin haidass-mt
+
+# Quantize official BF16 checkpoint to INT8 (Q8K128) or INT4 (Q4K128)
+target/release/haidass-mt quantize --model-dir ./Hy-MT3-1.8B --precision int8 --output ./Hy-MT3-1.8B/hy-mt3-1.8b-int8.himg
+target/release/haidass-mt quantize --model-dir ./Hy-MT3-1.8B --precision int4 --output ./Hy-MT3-1.8B/hy-mt3-1.8b-int4.himg
+
+# High-throughput batched translation (Route 2)
+target/release/haidass-mt batch --model-dir ./Hy-MT3-1.8B --precision int4 \
+  --weights ./Hy-MT3-1.8B/hy-mt3-1.8b-int4.himg --target-lang "中文" \
+  --batch-size 16 --greedy --input batch_in.json --output batch_out.json
+```
+
+FLORES-200 `devtest` benchmark (`tools/eval_flores_mt.py`, 32-sample CPU greedy, `batch_size=16`):
+
+| Direction | Precision | Size | sacreBLEU | chrF++ | Throughput |
+| --- | --- | ---: | ---: | ---: | ---: |
+| EN → ZH | BF16 | 3.42 GB | 46.09 | 30.35 | 19.9 tok/s |
+| EN → ZH | INT8 (Q8K128) | 2.00 GB | 47.53 | 31.24 | 107.2 tok/s |
+| EN → ZH | INT4 (Q4K128) | 1.28 GB | 45.61 | 29.76 | 132.0 tok/s |
+| ZH → EN | INT8 (Q8K128) | 2.00 GB | 26.93 | 58.13 | 110.5 tok/s |
+| ZH → EN | INT4 (Q4K128) | 1.28 GB | 22.82 | 55.13 | 118.8 tok/s |
 
 ## Text embeddings
 

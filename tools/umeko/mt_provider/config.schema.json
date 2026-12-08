@@ -1,0 +1,47 @@
+{
+  "type": "object",
+  "properties": {
+    "threads": {
+      "type": "integer",
+      "title": "CPU 推理线程数（0 表示自动）",
+      "minimum": 0,
+      "maximum": 128,
+      "default": 0
+    },
+    "temperature": {
+      "type": "number",
+      "title": "采样温度（0 为确定性贪心解码）",
+      "minimum": 0.0,
+      "maximum": 2.0,
+      "default": 0.7
+    },
+    "top_p": {
+      "type": "number",
+      "title": "Top-P 核采样",
+      "minimum": 0.05,
+      "maximum": 1.0,
+      "default": 0.8
+    },
+    "top_k": {
+      "type": "integer",
+      "title": "Top-K 采样",
+      "minimum": 1,
+      "maximum": 200,
+      "default": 20
+    },
+    "repetition_penalty": {
+      "type": "number",
+      "title": "重复惩罚",
+      "minimum": 1.0,
+      "maximum": 2.0,
+      "default": 1.05
+    },
+    "max_tokens": {
+      "type": "integer",
+      "title": "默认最大输出 Token 数",
+      "minimum": 16,
+      "maximum": 8192,
+      "default": 1024
+    }
+  }
+}

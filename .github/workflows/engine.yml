@@ -80,7 +80,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Smoke-test the release executables
         run: |
-          foreach ($binary in @('haidass-infer', 'haidass-convert', 'haidass-embed')) {
+          foreach ($binary in @('haidass-infer', 'haidass-convert', 'haidass-embed', 'haidass-mt')) {
             $path = Join-Path ($env:CARGO_TARGET_DIR ?? (Join-Path $PWD "target")) "$env:TARGET/release/$binary$env:EXE_EXTENSION"
             $helpOutput = & $path --help
             if ($LASTEXITCODE -ne 0 -or ($helpOutput -join "`n") -notmatch 'Usage:') {
@@ -106,7 +106,7 @@ jobs:
           $stem = "haidass-image-rs-v$version-$env:TARGET"
           New-Item -ItemType Directory -Path "staging/$stem", 'dist' | Out-Null
           $targetDir = $env:CARGO_TARGET_DIR ?? (Join-Path $PWD "target")
-          foreach ($binary in @('haidass-infer', 'haidass-convert', 'haidass-bench', 'haidass-embed')) {
+          foreach ($binary in @('haidass-infer', 'haidass-convert', 'haidass-bench', 'haidass-embed', 'haidass-mt')) {
             Copy-Item -LiteralPath (Join-Path $targetDir "$env:TARGET/release/$binary$env:EXE_EXTENSION") -Destination "staging/$stem"
           }
           Copy-Item -LiteralPath 'README.md', 'THIRD_PARTY_NOTICES.md' -Destination "staging/$stem"
@@ -142,6 +142,18 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/$provider").Hash.ToLowerInvariant()
           Set-Content -LiteralPath "dist/$provider.sha256" -Value "$digest  $provider`n" -Encoding ascii -NoNewline
+          $mtProvider = "haidass-hy-mt3-$env:PROVIDER_PLATFORM.zip"
+          python tools/umeko/pack_mt_provider.py --platform $env:PROVIDER_PLATFORM --engine "staging/$stem/haidass-mt$env:EXE_EXTENSION" --output "dist/$mtProvider"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/$mtProvider").Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "dist/$mtProvider.sha256" -Value "$digest  $mtProvider`n" -Encoding ascii -NoNewline
+          if ($env:PROVIDER_PLATFORM -eq 'linux-x86_64') {
+            $skillZip = 'haidass-mt-batch-skill.zip'
+            python -c "import zipfile; from pathlib import Path; z=zipfile.ZipFile('dist/haidass-mt-batch-skill.zip','w',zipfile.ZIP_DEFLATED,compresslevel=9); z.write(Path('skills/haidass-mt-batch/SKILL.md'), 'haidass-mt-batch/SKILL.md'); z.close()"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/$skillZip").Hash.ToLowerInvariant()
+            Set-Content -LiteralPath "dist/$skillZip.sha256" -Value "$digest  $skillZip`n" -Encoding ascii -NoNewline
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-${{ matrix.target }}
@@ -149,12 +161,70 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  release:
-    name: Publish engine release
+  mt-weights:
+    name: Quantize Hy-MT3-1.8B weights (INT4 & INT8)
     if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'engine-v')
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: engine-x86_64-unknown-linux-gnu
+          path: linux-dist
+      - name: Quantize tencent/Hy-MT3-1.8B to INT4 (Q4K128) and INT8 (Q8K128)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work/bin work/hf work/out
+          tar -xzf linux-dist/haidass-image-rs-*-x86_64-unknown-linux-gnu.tar.gz -C work/bin --strip-components=1
+          MT_BIN="$PWD/work/bin/haidass-mt"
+          chmod +x "$MT_BIN"
+
+          HF_BASE="https://huggingface.co/tencent/Hy-MT3-1.8B/resolve/main"
+          for f in config.json tokenizer.json model.safetensors; do
+            curl -fL --retry 3 -o "work/hf/$f" "$HF_BASE/$f"
+          done
+
+          cp work/hf/tokenizer.json work/out/hy-mt3-1.8b-tokenizer.json
+          "$MT_BIN" quantize --model-dir work/hf --precision int4 --output work/out/hy-mt3-1.8b-int4.himg
+          "$MT_BIN" quantize --model-dir work/hf --precision int8 --output work/out/hy-mt3-1.8b-int8.himg
+
+          # Split INT8 (2051.8 MiB) into two < 2 GiB parts (part-001, part-002) for GitHub Release asset limit
+          split --numeric-suffixes=1 -b 1100M -a 3 work/out/hy-mt3-1.8b-int8.himg work/out/hy-mt3-1.8b-int8.himg.part-
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          out = Path("work/out")
+          parts = sorted(out.glob("hy-mt3-1.8b-int8.himg.part-*"))
+          assert len(parts) == 2, f"expected 2 INT8 parts, got {parts}"
+          def sha(p):
+              h = hashlib.sha256()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda: f.read(4*1024*1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+          for name in ("hy-mt3-1.8b-tokenizer.json", "hy-mt3-1.8b-int4.himg", "hy-mt3-1.8b-int8.himg"):
+              d = sha(out / name)
+              (out / f"{name}.sha256").write_text(f"{d}  {name}\n", encoding="utf-8")
+          lines = [f"{sha(p)}  {p.name}\n" for p in parts]
+          (out / "hy-mt3-1.8b-int8.himg.parts.sha256").write_text("".join(lines), encoding="utf-8")
+          (out / "hy-mt3-1.8b-int8.himg").unlink()
+          PY
+          ls -lh work/out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mt-weights-hy-mt3-1.8b
+          path: work/out/*
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish engine release
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'engine-v')
+    needs: [build, mt-weights]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -163,6 +233,10 @@ jobs:
           pattern: engine-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mt-weights-hy-mt3-1.8b
+          path: dist
       - name: Verify and publish engine assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -184,15 +258,34 @@ jobs:
             zip="haidass-qwen3-embedding-$platform.zip"
             sha256sum --check --strict "$zip.sha256"
             providers+=("$zip" "$zip.sha256")
+            mt_zip="haidass-hy-mt3-$platform.zip"
+            sha256sum --check --strict "$mt_zip.sha256"
+            providers+=("$mt_zip" "$mt_zip.sha256")
           done
+          sha256sum --check --strict "haidass-mt-batch-skill.zip.sha256"
+          providers+=("haidass-mt-batch-skill.zip" "haidass-mt-batch-skill.zip.sha256")
+          sha256sum --check --strict "hy-mt3-1.8b-tokenizer.json.sha256" "hy-mt3-1.8b-int4.himg.sha256" "hy-mt3-1.8b-int8.himg.parts.sha256"
+          mt_weights=(
+            "hy-mt3-1.8b-tokenizer.json" "hy-mt3-1.8b-tokenizer.json.sha256"
+            "hy-mt3-1.8b-int4.himg" "hy-mt3-1.8b-int4.himg.sha256"
+            "hy-mt3-1.8b-int8.himg.part-001" "hy-mt3-1.8b-int8.himg.part-002"
+            "hy-mt3-1.8b-int8.himg.parts.sha256" "hy-mt3-1.8b-int8.himg.sha256"
+          )
           sha256sum --check --strict "$linux.sha256" "$windows.sha256" "$macos.sha256"
           cat > release-notes.md <<EOF
-          Standalone inference engine, converter, and benchmark for Windows x86-64, Linux x86-64, and macOS Apple Silicon.
+          Standalone inference engines, converter, and benchmark for Windows x86-64, Linux x86-64, and macOS Apple Silicon.
 
-          The macOS arm64 archive includes NEON and Accelerate CPU kernels and an optional Core ML DiT backend for Apple Neural Engine on macOS 15 or newer. Use \`--coreml-dit\` with stages exported from your local .himg bundle. The archive includes the exporter and device-plan tool.
+          The macOS arm64 archive includes NEON SDOT/USDOT and Accelerate CPU kernels and an optional Core ML DiT backend for Apple Neural Engine on macOS 15 or newer.
 
-          Engine archives include the Qwen3-Embedding-4B Rust CLI. Platform-specific Provider ZIPs require an Umeko build with the embeddings route. See [text embeddings](https://github.com/$GH_REPO/blob/$RELEASE_TAG/README.md#text-embeddings) for setup and the [Core ML guide](https://github.com/$GH_REPO/blob/$RELEASE_TAG/docs/coreml.md) for image acceleration.
+          Engine archives include:
+          - \`haidass-infer\` / \`haidass-convert\` (Image synthesis)
+          - \`haidass-embed\` (Qwen3-Embedding-4B BF16 & INT8) + platform Umeko Provider ZIPs (\`haidass-qwen3-embedding-*.zip\`)
+          - \`haidass-mt\` (Hy-MT3-1.8B / Hy-MT2-1.8B / HY-MT1.5-1.8B BF16, INT8 Q8K128, INT4 Q4K128, batched KV-cache decoding) + platform Umeko LLM Provider ZIPs (\`haidass-hy-mt3-*.zip\`) + bulk translation Skill (\`haidass-mt-batch-skill.zip\`) + pre-quantized Hy-MT3-1.8B weights (\`hy-mt3-1.8b-int4.himg\`, \`hy-mt3-1.8b-int8.himg.part-*\`, \`hy-mt3-1.8b-tokenizer.json\`)
+
+          When a \`haidass-hy-mt3\` Provider model is invoked before weights are present locally, it returns a \`MODEL_NOT_READY\` prompt with the exact download URLs from this release and target directory path.
+
+          See [machine translation](https://github.com/$GH_REPO/blob/$RELEASE_TAG/README.md#machine-translation), [text embeddings](https://github.com/$GH_REPO/blob/$RELEASE_TAG/README.md#text-embeddings), and the [Core ML guide](https://github.com/$GH_REPO/blob/$RELEASE_TAG/docs/coreml.md).
           EOF
-          gh release create "$RELEASE_TAG" "$linux" "$linux.sha256" "$windows" "$windows.sha256" "$macos" "$macos.sha256" "${providers[@]}" \
-            --repo "$GH_REPO" --verify-tag --title "HAIDASS Image Rust Engine $version" --latest=false \
+          gh release create "$RELEASE_TAG" "$linux" "$linux.sha256" "$windows" "$windows.sha256" "$macos" "$macos.sha256" "${providers[@]}" "${mt_weights[@]}" \
+            --repo "$GH_REPO" --verify-tag --title "Haidass Rust Engine $version" --latest=false \
             --notes-file release-notes.md

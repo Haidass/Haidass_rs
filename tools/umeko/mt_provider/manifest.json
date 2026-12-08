@@ -1,0 +1,38 @@
+{
+  "apiVersion": 1,
+  "id": "haidass-hy-mt3",
+  "version": "0.1.0",
+  "name": "Haidass Hy-MT3 1.8B (Local)",
+  "description": "本地纯 Rust 运行混元 Hy-MT3-1.8B 翻译大模型（支持 BF16、INT8 Q8K128、INT4 Q4K128，兼容 Hy-MT2-1.8B / HY-MT1.5-1.8B），零外置动态库、支持 CPU AVX2/VNNI 与 Apple Silicon NEON 加速。",
+  "entrypoint": "scripts/provider.py:create_provider",
+  "config": "config.json",
+  "configSchema": "config.schema.json",
+  "auth": {
+    "fields": [
+      {
+        "key": "model_directory",
+        "label": "模型目录（留空则使用默认状态目录，缺权重时按提示下载）",
+        "required": false,
+        "secret": false
+      },
+      {
+        "key": "int8_file",
+        "label": "INT8 .himg 权重路径（可选）",
+        "required": false,
+        "secret": false
+      },
+      {
+        "key": "int4_file",
+        "label": "INT4 .himg 权重路径（可选）",
+        "required": false,
+        "secret": false
+      },
+      {
+        "key": "engine_path",
+        "label": "自定义 haidass-mt 引擎路径（可选）",
+        "required": false,
+        "secret": false
+      }
+    ]
+  }
+}

@@ -1,6 +1,7 @@
 pub mod dit;
 pub mod embedding;
 pub mod format;
+pub mod hunyuan_mt;
 pub mod qwen3;
 pub mod rng;
 pub mod routing;
