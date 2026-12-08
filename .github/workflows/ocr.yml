@@ -34,3 +34,24 @@ jobs:
           cargo +1.100.0 build --locked --release --manifest-path ocr/Cargo.toml
       - name: Smoke-test CLI
         run: ./ocr/target/release/haidass-ocr --help
+      - name: Package the CPU executable
+        run: |
+          mkdir -p ocr/dist
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          import zipfile
+          archive = Path('ocr/dist/haidass-ocr-macos-arm64.zip')
+          with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as archive_file:
+              archive_file.write('ocr/target/release/haidass-ocr', 'haidass-ocr')
+              archive_file.write('ocr/README.md', 'README.md')
+          archive.with_suffix('.zip.sha256').write_text(
+              f'{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n',
+              encoding='ascii',
+          )
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xiaomi-ocr-macos-arm64
+          path: ocr/dist/
+          if-no-files-found: error

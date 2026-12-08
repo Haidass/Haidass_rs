@@ -190,9 +190,15 @@ impl QuickOcr {
 }
 
 fn session(env: &Environment, weights: &[u8], threads: usize) -> Result<Session> {
+    let graph = if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        // The static Intel distribution predates the separate layout level.
+        GraphOptimizationLevel::All
+    } else {
+        GraphOptimizationLevel::Level3
+    };
     Session::builder(env)
         .map_err(ort_error)?
-        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .with_optimization_level(graph)
         .map_err(ort_error)?
         .with_intra_threads(threads)
         .map_err(ort_error)?

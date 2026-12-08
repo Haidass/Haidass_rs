@@ -22,10 +22,16 @@ jobs:
         include:
           - runner: macos-15
             suffix: ''
+            platform: macos-arm64
+          - runner: macos-15-intel
+            suffix: ''
+            platform: macos-x64
           - runner: ubuntu-24.04
             suffix: ''
+            platform: linux-x64
           - runner: windows-2022
             suffix: '.exe'
+            platform: windows-x64
     defaults:
       run:
         shell: bash
@@ -60,8 +66,27 @@ jobs:
               for model in ("PP-OCRv6_det_small.onnx", "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
                             "PP-OCRv6_rec_small.onnx"):
                   (out / model).write_bytes(archive.read("rapidocr/models/" + model))
+              (out / "MODEL_LICENSES.md").write_bytes(
+                  archive.read("rapidocr-3.10.0.dist-info/licenses/MODEL_LICENSES.md"))
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as context:
               context.write(f"HAIDASS_QUICK_OCR_MODEL_DIR={out}\n")
+          PY
+      - name: Set up the static ONNX Runtime for Intel Mac
+        if: matrix.platform == 'macos-x64'
+        run: |
+          python - <<'PY'
+          import hashlib, io, os, pathlib, tarfile, urllib.request
+          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'quick-ocr-ort'
+          with urllib.request.urlopen(
+              'https://cdn.pyke.io/0/pyke:ort-rs/ms@1.22.0/x86_64-apple-darwin.tgz',
+              timeout=90,
+          ) as response:
+              archive = response.read()
+          assert hashlib.sha256(archive).hexdigest() == 'e0538783248bbb77d2e97556134b8cc47cfc35ac3d762067d51eaf8355c0f48e'
+          with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as bundle:
+              bundle.extractall(root, filter='data')
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+              env.write(f'ORT_LIB_PATH={root / "onnxruntime/lib"}\n')
           PY
       - name: Test and build the single-file executable
         run: |
@@ -73,3 +98,48 @@ jobs:
           QUICK_OCR_SUFFIX: ${{ matrix.suffix }}
         run: |
           ./quick-ocr/target/release/haidass-quick-ocr"$QUICK_OCR_SUFFIX" --check --verbose
+      - name: Build and package the standalone CPU executable
+        env:
+          QUICK_OCR_SUFFIX: ${{ matrix.suffix }}
+          QUICK_OCR_PLATFORM: ${{ matrix.platform }}
+        run: |
+          cargo +1.100.0 build --locked --release --manifest-path quick-ocr/Cargo.toml
+          ./quick-ocr/target/release/haidass-quick-ocr"$QUICK_OCR_SUFFIX" --model-dir "$HAIDASS_QUICK_OCR_MODEL_DIR" --check
+          python - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          import urllib.request
+          import zipfile
+          output = Path('quick-ocr/dist')
+          output.mkdir()
+          platform = os.environ['QUICK_OCR_PLATFORM']
+          binary = Path('quick-ocr/target/release') / ('haidass-quick-ocr' + os.environ['QUICK_OCR_SUFFIX'])
+          ort_version = '1.22.0' if platform == 'macos-x64' else '1.31.0'
+          url = f'https://raw.githubusercontent.com/microsoft/onnxruntime/v{ort_version}/LICENSE'
+          with urllib.request.urlopen(url, timeout=30) as response:
+              ort_license = response.read()
+          archive = output / f'haidass-quick-ocr-{platform}.zip'
+          with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as zipped:
+              zipped.write(binary, binary.name)
+              zipped.write('quick-ocr/README.md', 'README.md')
+              zipped.writestr('ONNX-Runtime-LICENSE.txt', ort_license)
+          assets = [archive]
+          if platform == 'linux-x64':
+              models = Path(os.environ['HAIDASS_QUICK_OCR_MODEL_DIR'])
+              archive = output / 'quick-ocr-models.zip'
+              with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as zipped:
+                  for model in sorted(models.glob('*.onnx')):
+                      zipped.write(model, 'models/' + model.name)
+                  zipped.write(models / 'MODEL_LICENSES.md', 'MODEL_LICENSES.md')
+                  zipped.write('licenses/Apache-2.0.txt', 'Apache-2.0.txt')
+              assets.append(archive)
+          for asset in assets:
+              with asset.open('rb') as source:
+                  checksum = hashlib.file_digest(source, 'sha256').hexdigest()
+              asset.with_suffix('.zip.sha256').write_text(f'{checksum}  {asset.name}\n', encoding='ascii')
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quick-ocr-${{ matrix.platform }}
+          path: quick-ocr/dist/
+          if-no-files-found: error
