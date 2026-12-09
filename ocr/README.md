@@ -1,8 +1,10 @@
 # Xiaomi-OCR-0 CPU prototype
 
-`haidass-ocr` runs [Xiaomi-OCR-0](https://huggingface.co/xiaomi-research/Xiaomi-OCR-0) locally on Apple Silicon. Its Rust library runs inference in-process through `llama-cpp-2` and llama.cpp's `mtmd` vision backend. The executable reads both weight files from disk and can process multiple images with the same loaded model. Each image has its own generation context.
+`haidass-ocr` runs [Xiaomi-OCR-0](https://huggingface.co/xiaomi-research/Xiaomi-OCR-0) locally on CPU (macOS Apple Silicon and Windows x64). Its Rust library runs inference in-process through `llama-cpp-2` and llama.cpp's `mtmd` vision backend. The executable reads both weight files from disk and can process multiple images with the same loaded model. Each image has its own generation context.
 
 ## Build
+
+### macOS Apple Silicon
 
 Use Rust 1.100 or newer, CMake, and the Xcode Command Line Tools. Run the build from the repository root.
 
@@ -10,6 +12,26 @@ Use Rust 1.100 or newer, CMake, and the Xcode Command Line Tools. Run the build 
 GGML_METAL=OFF GGML_ACCELERATE=ON RUSTFLAGS='-C target-cpu=native' \
   cargo build --locked --release --manifest-path ocr/Cargo.toml
 ```
+
+### Windows x64 (MSVC)
+
+Use Rust 1.100 or newer (`x86_64-pc-windows-msvc`), CMake, and Visual Studio 2022 Build Tools.
+
+```powershell
+$env:RUSTFLAGS = '-C target-cpu=x86-64'
+$env:GGML_NATIVE = 'OFF'
+$env:GGML_CUDA = 'OFF'
+$env:GGML_VULKAN = 'OFF'
+$env:GGML_OPENCL = 'OFF'
+$env:GGML_AVX = 'ON'
+$env:GGML_AVX2 = 'ON'
+$env:GGML_FMA = 'ON'
+$env:GGML_F16C = 'ON'
+$env:GGML_AVX512 = 'OFF'
+cargo build --locked --release --manifest-path ocr/Cargo.toml
+```
+
+`llama.cpp`, `ggml`, and `mtmd` are statically linked into `haidass-ocr.exe` (no extra third-party DLLs are bundled in `haidass-ocr-windows-x64.zip`). At runtime on Windows 10/11 x64, `haidass-ocr.exe` only requires the standard Windows OS UCRT and Microsoft Visual C++ 2015–2022 Redistributable (`VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `MSVCP140.dll`), plus an x86-64 CPU with AVX2/FMA/F16C support.
 
 `target-cpu=native` optimizes for the build machine. Use a portable target for binaries you intend to run on a different CPU. At runtime the language model, generation context, and vision projector all select CPU execution.
 
