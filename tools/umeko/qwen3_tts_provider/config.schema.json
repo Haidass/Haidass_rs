@@ -1,0 +1,71 @@
+{
+  "type": "object",
+  "properties": {
+    "default_voice": {
+      "type": "string",
+      "title": "默认音色 / Default Voice",
+      "description": "默认内置音色（如 vivian、serena、ryan、mygo_tomori、mygo_anon）或 voices 目录下的 .qvoice 名称。",
+      "default": "vivian"
+    },
+    "default_language": {
+      "type": "string",
+      "title": "默认语言 / Default Language",
+      "enum": [
+        "auto",
+        "chinese",
+        "english",
+        "japanese",
+        "korean",
+        "german",
+        "french",
+        "russian",
+        "portuguese",
+        "spanish",
+        "italian"
+      ],
+      "default": "auto"
+    },
+    "threads": {
+      "type": "integer",
+      "title": "CPU 线程数（0=自动）",
+      "minimum": 0,
+      "maximum": 128,
+      "default": 0
+    },
+    "temperature": {
+      "type": "number",
+      "title": "采样温度 / Temperature",
+      "minimum": 0.0,
+      "maximum": 2.0,
+      "default": 0.9
+    },
+    "top_k": {
+      "type": "integer",
+      "title": "Top-K",
+      "minimum": 0,
+      "maximum": 1000,
+      "default": 50
+    },
+    "top_p": {
+      "type": "number",
+      "title": "Top-P",
+      "minimum": 0.05,
+      "maximum": 1.0,
+      "default": 1.0
+    },
+    "repetition_penalty": {
+      "type": "number",
+      "title": "重复惩罚 / Repetition Penalty",
+      "minimum": 1.0,
+      "maximum": 2.0,
+      "default": 1.05
+    },
+    "max_tokens": {
+      "type": "integer",
+      "title": "最大音频帧数（12.5 Hz，2048 约 163 秒）",
+      "minimum": 64,
+      "maximum": 4096,
+      "default": 2048
+    }
+  }
+}

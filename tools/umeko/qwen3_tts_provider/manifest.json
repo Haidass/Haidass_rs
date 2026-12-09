@@ -1,0 +1,35 @@
+{
+  "apiVersion": 1,
+  "id": "haidass-qwen3-tts",
+  "version": "0.1.0",
+  "name": "Haidass Qwen3-TTS (Local)",
+  "description": "本地纯 Rust 运行 Qwen3-TTS-GGUF 语音合成与离线零样本声音克隆引擎。支持高质量中英混读、9 个官方内置音色（vivian/serena/ryan 等）、可选 49 角色 BanG Dream! 音色权重（含 mygo_tomori / mygo_anon），以及基于 0.6B Base 的离线声音克隆（.qvoice）。零外置动态库，支持 Windows/Linux AVX2 与 Apple Silicon NEON。",
+  "entrypoint": "scripts/provider.py:create_provider",
+  "config": "config.json",
+  "configSchema": "config.schema.json",
+  "generationCapabilities": [
+    "speech"
+  ],
+  "auth": {
+    "fields": [
+      {
+        "key": "model_directory",
+        "label": "GGUF 权重目录（留空则使用默认状态目录，缺权重时按提示下载）",
+        "required": false,
+        "secret": false
+      },
+      {
+        "key": "voices_directory",
+        "label": "音色包目录 voices/（可选，存放克隆的 .qvoice 文件）",
+        "required": false,
+        "secret": false
+      },
+      {
+        "key": "engine_path",
+        "label": "自定义 haidass-qwen3-tts 引擎路径（可选）",
+        "required": false,
+        "secret": false
+      }
+    ]
+  }
+}

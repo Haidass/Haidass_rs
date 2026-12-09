@@ -1,0 +1,10 @@
+{
+  "default_voice": "vivian",
+  "default_language": "auto",
+  "threads": 0,
+  "temperature": 0.9,
+  "top_k": 50,
+  "top_p": 1.0,
+  "repetition_penalty": 1.05,
+  "max_tokens": 2048
+}

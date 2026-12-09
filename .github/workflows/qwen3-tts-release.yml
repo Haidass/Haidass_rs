@@ -1,0 +1,211 @@
+name: Qwen3-TTS Engine & Weights Release
+
+'on':
+  workflow_dispatch:
+    inputs:
+      publish_weights:
+        description: 'Create/update Qwen3-TTS-GGUF-weights release with GGUF weights (including BanG Dream! 1.7B)'
+        required: false
+        default: true
+        type: boolean
+      publish_engine:
+        description: 'Upload 3-platform haidass-qwen3-tts engines & Provider ZIPs into engine-v0.5.0 and umeko-provider'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  TOOLCHAIN: '1.100.0'
+
+jobs:
+  build:
+    name: Build haidass-qwen3-tts (${{ matrix.target }})
+    if: ${{ inputs.publish_engine != false }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            provider_platform: windows-x86_64
+            extension: .exe
+            archive: zip
+            rustflags: '-C target-cpu=x86-64'
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            provider_platform: linux-x86_64
+            extension: ''
+            archive: tar.gz
+            rustflags: '-C target-cpu=x86-64'
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            provider_platform: macos-arm64
+            extension: ''
+            archive: tar.gz
+            rustflags: ''
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TARGET: ${{ matrix.target }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      EXE_EXTENSION: ${{ matrix.extension }}
+      ARCHIVE_EXTENSION: ${{ matrix.archive }}
+      PROVIDER_PLATFORM: ${{ matrix.provider_platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install $env:TOOLCHAIN --profile minimal --target $env:TARGET
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test haidass-qwen3-tts
+        run: |
+          Set-Location qwen3-tts
+          cargo "+$env:TOOLCHAIN" test --release --target $env:TARGET
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build release binary
+        run: |
+          Set-Location qwen3-tts
+          cargo "+$env:TOOLCHAIN" build --release --target $env:TARGET
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Smoke test and package engine + Umeko Provider
+        run: |
+          $bin = "qwen3-tts/target/$env:TARGET/release/haidass-qwen3-tts$env:EXE_EXTENSION"
+          $help = & $bin --help
+          if ($LASTEXITCODE -ne 0 -or ($help -join "`n") -notmatch 'Usage:') {
+            throw 'haidass-qwen3-tts --help failed'
+          }
+          $version = '0.1.0'
+          $stem = "haidass-qwen3-tts-v$version-$env:TARGET"
+          New-Item -ItemType Directory -Path "staging/$stem", 'dist' -Force | Out-Null
+          Copy-Item -LiteralPath $bin -Destination "staging/$stem"
+          Copy-Item -LiteralPath 'README.md', 'THIRD_PARTY_NOTICES.md' -Destination "staging/$stem"
+          New-Item -ItemType Directory -Path "staging/$stem/licenses" -Force | Out-Null
+          if (Test-Path 'licenses/Apache-2.0.txt') {
+            Copy-Item -LiteralPath 'licenses/Apache-2.0.txt' -Destination "staging/$stem/licenses"
+          }
+          $archive = "$stem.$env:ARCHIVE_EXTENSION"
+          if ($env:ARCHIVE_EXTENSION -eq 'zip') {
+            Compress-Archive -LiteralPath "staging/$stem" -DestinationPath "dist/$archive"
+          } else {
+            tar -czf "dist/$archive" -C staging $stem
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/$archive").Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "dist/$archive.sha256" -Value "$digest  $archive`n" -Encoding ascii -NoNewline
+
+          $provider = "haidass-qwen3-tts-$env:PROVIDER_PLATFORM.zip"
+          python tools/umeko/pack_qwen3_tts_provider.py --platform $env:PROVIDER_PLATFORM --engine "staging/$stem/haidass-qwen3-tts$env:EXE_EXTENSION" --output "dist/$provider"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/$provider").Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "dist/$provider.sha256" -Value "$digest  $provider`n" -Encoding ascii -NoNewline
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qwen3-tts-${{ matrix.target }}
+          path: dist/*
+
+  publish-weights:
+    name: Publish Qwen3-TTS-GGUF-weights Release
+    if: ${{ inputs.publish_weights != false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Install build & conversion dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build build-essential
+          python -m pip install -q --upgrade pip
+          python -m pip install -q huggingface_hub safetensors numpy gguf
+      - name: Fetch official Qwen3-TTS GGUF weights
+        run: |
+          mkdir -p weights_out
+          BASE="https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main"
+          for f in \
+            qwen-tokenizer-12hz-Q8_0.gguf \
+            qwen-tokenizer-12hz-BF16.gguf \
+            qwen-talker-0.6b-customvoice-Q4_K_M.gguf \
+            qwen-talker-0.6b-customvoice-Q8_0.gguf \
+            qwen-talker-0.6b-base-Q4_K_M.gguf; do
+            echo "Downloading $f ..."
+            curl -fL --retry 5 -o "weights_out/$f" "$BASE/$f"
+          done
+      - name: Convert and quantize starrydark/BanG_Dream_Qwen3_TTS to Q4_K_M GGUF
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/ServeurpersoCom/qwentts.cpp.git qwentts_conv
+          cd qwentts_conv
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target quantize -j
+          mkdir -p checkpoints
+          python -c "from huggingface_hub import snapshot_download; snapshot_download('starrydark/BanG_Dream_Qwen3_TTS', local_dir='checkpoints/Qwen3-TTS-12Hz-1.7B-BanGDream')"
+          python convert.py
+          ./build/quantize models/qwen-talker-1.7b-bangdream-F32.gguf ../weights_out/qwen-talker-1.7b-bangdream-Q4_K_M.gguf Q4_K_M
+          rm -rf checkpoints models
+      - name: Generate SHA256 checksums and publish Qwen3-TTS-GGUF-weights Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd weights_out
+          for f in *.gguf; do
+            sha256sum "$f" > "$f.sha256"
+          done
+          ls -lh
+
+          cat <<'EOF' > ../weights_notes.md
+          # Qwen3-TTS-GGUF Weights (for `haidass-qwen3-tts`)
+
+          本 Release 托管 `haidass-qwen3-tts` 纯 Rust 引擎与 Umeko `haidass-qwen3-tts` Provider 使用的统一格式 GGUF 权重文件。所有文件放入权重目录（默认 `<state_dir>/models/`）即可直接使用，无需解压。
+
+          ## 权重清单与多源下载
+
+          | 文件名 | 用途 | 说明 | 备地址 (Hugging Face) | 镜像备地址 (HF Mirror) |
+          | :--- | :--- | :--- | :--- | :--- |
+          | `qwen-tokenizer-12hz-Q8_0.gguf` | **必选**（与 BF16 二选一） | 共享 12Hz 声学编解码器（轻量推荐，~278 MiB） | [HF](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-tokenizer-12hz-Q8_0.gguf) | [HF Mirror](https://hf-mirror.com/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-tokenizer-12hz-Q8_0.gguf) |
+          | `qwen-tokenizer-12hz-BF16.gguf` | 可选高精度 | 共享 12Hz 声学编解码器（BF16 原精度，~342 MiB） | [HF](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-tokenizer-12hz-BF16.gguf) | [HF Mirror](https://hf-mirror.com/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-tokenizer-12hz-BF16.gguf) |
+          | `qwen-talker-0.6b-customvoice-Q4_K_M.gguf` | **推荐默认** | 0.6B CustomVoice，含 9 个官方音色（`vivian`, `serena`, `uncle_fu`, `dylan`, `eric`, `ryan`, `aiden`, `ono_anna`, `sohee`） | [HF](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-talker-0.6b-customvoice-Q4_K_M.gguf) | [HF Mirror](https://hf-mirror.com/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-talker-0.6b-customvoice-Q4_K_M.gguf) |
+          | `qwen-talker-0.6b-customvoice-Q8_0.gguf` | 可选高音质 | 0.6B CustomVoice Q8_0 量化 | [HF](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-talker-0.6b-customvoice-Q8_0.gguf) | [HF Mirror](https://hf-mirror.com/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-talker-0.6b-customvoice-Q8_0.gguf) |
+          | `qwen-talker-0.6b-base-Q4_K_M.gguf` | 声音克隆必选 | 0.6B Base，内置 ECAPA-TDNN 声纹编码器，支持 3~15 秒参考音频离线克隆 `.qvoice` | [HF](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-talker-0.6b-base-Q4_K_M.gguf) | [HF Mirror](https://hf-mirror.com/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-talker-0.6b-base-Q4_K_M.gguf) |
+          | `qwen-talker-1.7b-bangdream-Q4_K_M.gguf` | 可选角色包 | BanG Dream! 49 角色音色（含 `mygo_tomori` 高松灯、`mygo_anon` 千早爱音等） | [源仓](https://huggingface.co/starrydark/BanG_Dream_Qwen3_TTS) | [HF Mirror](https://hf-mirror.com/starrydark/BanG_Dream_Qwen3_TTS) |
+
+          > 引擎下载与 Umeko Speech Provider 请前往 [`engine-v0.5.0`](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.5.0) 或 [`umeko-provider`](https://github.com/Haidass/Haidass_rs/releases/tag/umeko-provider)。
+          EOF
+
+          if gh release view Qwen3-TTS-GGUF-weights >/dev/null 2>&1; then
+            gh release edit Qwen3-TTS-GGUF-weights --title "Qwen3-TTS-GGUF Weights" --notes-file ../weights_notes.md --latest=false
+          else
+            gh release create Qwen3-TTS-GGUF-weights --title "Qwen3-TTS-GGUF Weights" --notes-file ../weights_notes.md --latest=false
+          fi
+          gh release upload Qwen3-TTS-GGUF-weights *.gguf *.sha256 --clobber
+
+  publish-engine:
+    name: Upload haidass-qwen3-tts to engine-v0.5.0 & umeko-provider
+    needs: build
+    if: ${{ inputs.publish_engine != false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: qwen3-tts-*
+          path: all_dist
+          merge-multiple: true
+      - name: Upload to existing engine-v0.5.0 and umeko-provider releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh all_dist
+          gh release upload engine-v0.5.0 all_dist/* --clobber
+          gh release upload umeko-provider all_dist/haidass-qwen3-tts-windows-x86_64.zip* all_dist/haidass-qwen3-tts-linux-x86_64.zip* all_dist/haidass-qwen3-tts-macos-arm64.zip* --clobber

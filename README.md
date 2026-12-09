@@ -9,7 +9,7 @@ Local Rust inference engines for image synthesis, text-to-speech, speech recogni
 | Engine | Entry point | Model files |
 | --- | --- | --- |
 | [Image synthesis](#image-synthesis) | `haidass-infer`, `haidass-convert` | `.himg` bundles |
-| [Speech synthesis](#speech-synthesis) | `umeko-local` | GPT-SoVITS `.gsvpack` / `.refpack` |
+| [Speech synthesis](#speech-synthesis) | `umeko-local`, `haidass-qwen3-tts` | GPT-SoVITS `.gsvpack` / Qwen3-TTS GGUF + `.qvoice` |
 | [Speech recognition](#speech-recognition) | `haidass-asr` | X-ASR INT8 model files |
 | [Text embeddings](#text-embeddings) | `haidass-embed` | Qwen3-Embedding-4B BF16 Safetensors or INT8 `.himg` |
 | [Machine translation](#machine-translation) | `haidass-mt` | Hy-MT3-1.8B (or Hy-MT2/HY-MT1.5 1.8B) BF16 / INT8 / INT4 `.himg` |
@@ -20,7 +20,8 @@ Local Rust inference engines for image synthesis, text-to-speech, speech recogni
 ## Downloads
 
 - [Umeko Providers](https://github.com/Haidass/Haidass_rs/releases/latest) for image generation, TTS, and speech recognition. Includes the TTS engines and voice-cloning assets.
-- [Rust engines, embedding & Hy-MT3 LLM Provider ZIPs, and batch translation Skill](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.5.0) for Apple Silicon macOS, Windows x64, and Linux x64.
+- [Rust engines, embedding, Hy-MT3 & Qwen3-TTS Provider ZIPs, and batch translation Skill](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.5.0) for Apple Silicon macOS, Windows x64, and Linux x64.
+- [Qwen3-TTS-GGUF Weights](https://github.com/Haidass/Haidass_rs/releases/tag/Qwen3-TTS-GGUF-weights) for `haidass-qwen3-tts` (shared 12Hz codec, 0.6B CustomVoice 9 official speakers, 0.6B Base zero-shot cloning, and 1.7B BanG Dream! 49 speakers including `mygo_tomori` and `mygo_anon`).
 - [Offline All-in-One packages](https://github.com/Haidass/Haidass_rs/releases/tag/umeko-all-in-one-packages) for image generation, TTS, speech recognition, and embeddings.
 - [Standalone PDF layout & translation engine, ONNX weights, and Skill](https://github.com/Haidass/Haidass_rs/releases/tag/pdf-translate-v0.1.1) for Windows x64, macOS (Apple Silicon & Intel), and Linux x64.
 - [Standalone image weights](docs/model-weights.md) and [standalone ASR engine and weights](asr/README.md).
@@ -32,6 +33,34 @@ The [Quick OCR engine](quick-ocr/README.md) packages the models used by Umeko Co
 ## Document OCR
 
 The [standalone OCR prototype](ocr/README.md) runs Xiaomi-OCR-0 locally on an Apple Silicon CPU. It extracts text and parses document images into Markdown with OTSL tables and LaTeX formulas. The Rust library and CLI use llama.cpp's CPU kernels via native bindings. Build the prototype separately and supply the two GGUF files at runtime.
+
+## Qwen3-TTS (ZH-EN Speech & Voice Cloning)
+
+`haidass-qwen3-tts` (`qwen3-tts/`) is a 100% pure-Rust, zero-external-DLL inference engine for `Qwen3-TTS-GGUF` (0.6B & 1.7B Talker + 5-layer Code Predictor + 12Hz Speech Codec + ECAPA-TDNN Speaker Encoder). It excels at Chinese-English mixed technical speech, preserves all 9 official `CustomVoice` speakers (`vivian`, `serena`, `uncle_fu`, `dylan`, `eric`, `ryan`, `aiden`, `ono_anna`, `sohee`), supports community fine-tunes (such as 49-character BanG Dream! including `mygo_tomori` and `mygo_anon`), and retains full offline zero-shot voice cloning into reusable `.qvoice` packs.
+
+```sh
+cd qwen3-tts && cargo build --release
+
+# List built-in speakers and local .qvoice packs
+./target/release/haidass-qwen3-tts speakers --talker ./models/qwen-talker-0.6b-customvoice-Q4_K_M.gguf
+
+# Synthesize Chinese-English mixed speech (24 kHz mono WAV)
+./target/release/haidass-qwen3-tts synth \
+  --talker ./models/qwen-talker-0.6b-customvoice-Q4_K_M.gguf \
+  --tokenizer ./models/qwen-tokenizer-12hz-Q8_0.gguf \
+  --speaker vivian --language auto \
+  --text "我们可以直接用 PyTorch 导出 ONNX 权重，再通过 Rust 的 KV Cache 加速推理。" \
+  --output out.wav
+
+# Extract a reusable offline .qvoice pack from 3-15s reference audio (requires 0.6B Base)
+./target/release/haidass-qwen3-tts clone \
+  --talker ./models/qwen-talker-0.6b-base-Q4_K_M.gguf \
+  --tokenizer ./models/qwen-tokenizer-12hz-Q8_0.gguf \
+  --reference ref.wav --ref-text "参考音频完整文本" \
+  --output voices/custom.qvoice
+```
+
+Weights are hosted in the [`Qwen3-TTS-GGUF-weights`](https://github.com/Haidass/Haidass_rs/releases/tag/Qwen3-TTS-GGUF-weights) release, and the importable Umeko Desktop Speech Provider (`haidass-qwen3-tts-<platform>.zip`) is published in [`engine-v0.5.0`](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.5.0) and [`umeko-provider`](https://github.com/Haidass/Haidass_rs/releases/latest).
 
 ## Machine translation
 
