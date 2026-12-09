@@ -129,6 +129,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq cmake ninja-build build-essential
           python -m pip install -q --upgrade pip
+          python -m pip install -q --index-url https://download.pytorch.org/whl/cpu torch
           python -m pip install -q huggingface_hub safetensors numpy gguf
       - name: Fetch official Qwen3-TTS GGUF weights
         run: |
@@ -183,12 +184,12 @@ jobs:
           > 引擎下载与 Umeko Speech Provider 请前往 [`engine-v0.5.0`](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.5.0) 或 [`umeko-provider`](https://github.com/Haidass/Haidass_rs/releases/tag/umeko-provider)。
           EOF
 
-          if gh release view Qwen3-TTS-GGUF-weights >/dev/null 2>&1; then
-            gh release edit Qwen3-TTS-GGUF-weights --title "Qwen3-TTS-GGUF Weights" --notes-file ../weights_notes.md --latest=false
+          if gh release view Qwen3-TTS-GGUF-weights -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release edit Qwen3-TTS-GGUF-weights -R "${{ github.repository }}" --title "Qwen3-TTS-GGUF Weights" --notes-file ../weights_notes.md --latest=false
           else
-            gh release create Qwen3-TTS-GGUF-weights --title "Qwen3-TTS-GGUF Weights" --notes-file ../weights_notes.md --latest=false
+            gh release create Qwen3-TTS-GGUF-weights -R "${{ github.repository }}" --title "Qwen3-TTS-GGUF Weights" --notes-file ../weights_notes.md --latest=false
           fi
-          gh release upload Qwen3-TTS-GGUF-weights *.gguf *.sha256 --clobber
+          gh release upload Qwen3-TTS-GGUF-weights -R "${{ github.repository }}" *.gguf *.sha256 --clobber
 
   publish-engine:
     name: Upload haidass-qwen3-tts to engine-v0.5.0 & umeko-provider
@@ -207,5 +208,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -lh all_dist
-          gh release upload engine-v0.5.0 all_dist/* --clobber
-          gh release upload umeko-provider all_dist/haidass-qwen3-tts-windows-x86_64.zip* all_dist/haidass-qwen3-tts-linux-x86_64.zip* all_dist/haidass-qwen3-tts-macos-arm64.zip* --clobber
+          gh release upload engine-v0.5.0 -R "${{ github.repository }}" all_dist/* --clobber
+          gh release upload umeko-provider -R "${{ github.repository }}" all_dist/haidass-qwen3-tts-windows-x86_64.zip* all_dist/haidass-qwen3-tts-linux-x86_64.zip* all_dist/haidass-qwen3-tts-macos-arm64.zip* --clobber
