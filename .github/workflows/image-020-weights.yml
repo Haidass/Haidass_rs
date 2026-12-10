@@ -1,0 +1,203 @@
+name: Image 0.2.0 Weights Convert & Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: GitHub Release tag for 0.2.0 weights
+        required: true
+        default: weights-v0.3.0
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  TOOLCHAIN: '1.100.0'
+
+jobs:
+  convert-and-publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal
+          rustc "+$TOOLCHAIN" --version
+
+      - name: Build haidass-convert and haidass-infer
+        run: |
+          cargo "+$TOOLCHAIN" test --locked --lib --bins
+          cargo "+$TOOLCHAIN" build --locked --release --bin haidass-convert --bin haidass-infer
+
+      - name: Download Haidass-Image-Instruct 0.2.0 and Qwen3-0.6B
+        run: |
+          python3 -m pip install --quiet huggingface_hub
+          python3 - <<'PY'
+          from pathlib import Path
+          from huggingface_hub import hf_hub_download
+
+          img_dir = Path("work/image")
+          txt_dir = Path("work/qwen3")
+          img_dir.mkdir(parents=True, exist_ok=True)
+          txt_dir.mkdir(parents=True, exist_ok=True)
+
+          for f in [
+              "dit.safetensors",
+              "writing_lora/adapter_model.safetensors",
+              "writing_lora/adapter_config.json",
+              "counting_head/head.npz",
+              "vae/diffusion_pytorch_model.safetensors",
+              "vae/config.json",
+          ]:
+              print("Downloading image:", f, flush=True)
+              hf_hub_download("DALabCommunity/Haidass-Image-Instruct", f, revision="26b4eacc8e0f", local_dir=str(img_dir))
+
+          for f in ["model.safetensors", "tokenizer.json"]:
+              print("Downloading qwen3:", f, flush=True)
+              hf_hub_download("Qwen/Qwen3-0.6B", f, revision="c1899de289a04d12100db370d81485cdf75e47ca", local_dir=str(txt_dir))
+          PY
+
+      - name: Convert Q8 and BF16 0.2.0 .himg bundles
+        run: |
+          mkdir -p work/out
+          ./target/release/haidass-convert \
+            --model-dir work/image \
+            --text-encoder-dir work/qwen3 \
+            --quant q8 \
+            --output work/out/haidass-q8.himg \
+            --writing-output work/out/haidass-q8-writing.himg
+          ./target/release/haidass-convert \
+            --model-dir work/image \
+            --text-encoder-dir work/qwen3 \
+            --quant bf16 \
+            --output work/out/haidass-bf16.himg \
+            --writing-output work/out/haidass-bf16-writing.himg
+          ls -lh work/out/
+
+      - name: End-to-end verification (general, writing LoRA, counting head)
+        run: |
+          mkdir -p work/verify
+          echo "=== 1. General prompt ==="
+          ./target/release/haidass-infer "A red fox in a frosted field" \
+            --model work/out/haidass-q8.himg \
+            --resolution 128 --steps 8 --cfg 8.0 --seed 71204 \
+            --output work/verify/fox.png
+
+          echo "=== 2. Display-text writing LoRA prompt ==="
+          ./target/release/haidass-infer 'A wooden sign that says "OPEN"' \
+            --model work/out/haidass-q8.himg \
+            --writing-model work/out/haidass-q8-writing.himg \
+            --resolution 128 --steps 8 --cfg 8.0 --seed 71204 \
+            --output work/verify/sign.png | tee work/verify/sign.log
+          grep -q "writing_lora=true" work/verify/sign.log
+
+          echo "=== 3. Counting Head 8-candidate prefix ranking prompt ==="
+          ./target/release/haidass-infer "three red apples on a wooden table" \
+            --model work/out/haidass-q8.himg \
+            --resolution 128 --steps 8 --cfg 8.0 --seed 42 \
+            --output work/verify/apples.png | tee work/verify/apples.log
+          grep -q "Counting head triggered: target=3 'apple'" work/verify/apples.log
+          grep -q "Counting head selected candidate #" work/verify/apples.log
+          ls -lh work/verify/*.png
+
+      - name: Pack Q8 and BF16 release ZIPs
+        run: |
+          mkdir -p work/release
+          python3 tools/umeko/pack_bf16_all_in_one.py weights \
+            --main-himg work/out/haidass-bf16.himg \
+            --writing-himg work/out/haidass-bf16-writing.himg \
+            --engine-release engine-v0.5.0 \
+            --output work/release
+
+          python3 - <<'PY'
+          import hashlib, json, zipfile
+          from pathlib import Path
+
+          root = Path(".")
+          out = Path("work/release")
+          q8_main = Path("work/out/haidass-q8.himg")
+          q8_writing = Path("work/out/haidass-q8-writing.himg")
+
+          def sha256(p: Path) -> str:
+              h = hashlib.sha256()
+              with p.open("rb") as f:
+                  while c := f.read(8 * 1024 * 1024):
+                      h.update(c)
+              return h.hexdigest()
+
+          q8_assets = []
+          for src, zip_name in [
+              (q8_main, "haidass-q8.zip"),
+              (q8_writing, "haidass-q8-writing.zip"),
+          ]:
+              zp = out / zip_name
+              raw_sha = sha256(src)
+              with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as z:
+                  z.writestr("README.txt", f"# Built with Qwen\nFile: {src.name}\nHaidass-Image-Instruct 0.2.0 Q8\nRaw SHA-256: {raw_sha}\n")
+                  z.write(root / "docs/model-weights.md", "MODEL-PROVENANCE.md")
+                  z.write(root / "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")
+                  for lic in ("Apache-2.0.txt", "Qwen-Image-2.1-Research.txt", "Qwen3-0.6B-Apache-2.0.txt"):
+                      z.write(root / "licenses" / lic, f"licenses/{lic}")
+                  z.write(src, src.name)
+              zip_sha = sha256(zp)
+              (out / f"{zip_name}.sha256").write_text(f"{zip_sha}  {zip_name}\n", encoding="ascii")
+              q8_assets.append({
+                  "model": src.name,
+                  "modelBytes": src.stat().st_size,
+                  "modelSha256": raw_sha,
+                  "archive": zip_name,
+                  "archiveBytes": zp.stat().st_size,
+                  "archiveSha256": zip_sha,
+              })
+
+          (out / "q8-weights-manifest.json").write_text(json.dumps({
+              "format": "HIMG0001",
+              "modelVersion": "0.2.0",
+              "quant": "q8",
+              "compatibleEngine": "engine-v0.5.0",
+              "assets": q8_assets,
+          }, indent=2) + "\n", encoding="utf-8")
+
+          # Combined SHA256SUMS
+          lines = []
+          for p in sorted(out.glob("*.zip")):
+              lines.append(f"{sha256(p)}  {p.name}\n")
+          (out / "SHA256SUMS").write_text("".join(lines), encoding="ascii")
+          PY
+          ls -lh work/release/
+          cat work/release/SHA256SUMS
+
+      - name: Publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          cat > work/release/NOTES.md <<'EOF'
+          # Haidass-Image-Instruct 0.2.0 Weights (`HIMG0001`)
+
+          Converted from [`DALabCommunity/Haidass-Image-Instruct@26b4eacc8e0f`](https://huggingface.co/DALabCommunity/Haidass-Image-Instruct/tree/26b4eacc8e0f) (`v0.2.0`) + [`Qwen/Qwen3-0.6B@c1899de2`](https://huggingface.co/Qwen/Qwen3-0.6B/tree/c1899de289a04d12100db370d81485cdf75e47ca).
+
+          Includes:
+          - **0.2.0 DiT** (FP32 source, upgraded checkpoint) + **0.2.0 Writing LoRA** (`r=128`, `alpha=256`, pre-merged)
+          - **Embedded `counting_head/head.npz`** (step 5, layer 25, 8-candidate prefix ranking for exact COCO count prompts)
+          - Both **Q8** (`haidass-q8.zip`, `haidass-q8-writing.zip`) and lossless native **BF16** (`haidass-bf16-part1.zip`, `haidass-bf16-part2.zip`, `haidass-bf16-writing.zip`)
+
+          Requires `haidass-infer` from `engine-v0.5.0` (0.2.0 core) or newer.
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" work/release/*.zip work/release/*.sha256 work/release/*.json work/release/SHA256SUMS --clobber
+            gh release edit "$TAG" --notes-file work/release/NOTES.md --latest=false
+          else
+            gh release create "$TAG" work/release/*.zip work/release/*.sha256 work/release/*.json work/release/SHA256SUMS \
+              --title "Haidass Image 0.2.0 Weights (Q8 & BF16 + Counting Head)" \
+              --notes-file work/release/NOTES.md \
+              --latest=false
+          fi

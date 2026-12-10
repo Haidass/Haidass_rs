@@ -1,96 +1,478 @@
-//! Exact Rust port of Haidass-Image-Instruct prompt routing and spelling annotation
-//! (`runtime/routing.py`, `runtime/add_spelling.py`, `runtime/add_spelling_v2.py`, `runtime/spelling.py`).
+//! Exact Rust port of Haidass-Image-Instruct 0.2.0 `runtime/prompt_routing.py`
+//! (`display_text_routing` + v1/v2 spelling annotations).
 
 use regex::Regex;
 use std::sync::OnceLock;
 
-fn quote_pattern() -> &'static Regex {
+fn annotation_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^\s*\(spelled:\s*[^)\n]*\)").unwrap())
+}
+
+fn non_display_before_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:",
+            r"\b(?:in the style of|inspired by|reminiscent of|reimagined version of|",
+            r"evoking|aesthetics? of|atmosphere of|mood of)\b[^.!?\x22\u{201c}\n]{0,55}",
+            r"|\b(?:from|of)\s+the\s+(?:film|movie|game|series|anime|novel|show|franchise|play)\b[^.!?\x22\u{201c}\n]{0,25}",
+            r"|\bthe\s+(?:film|movie|game|series|anime|novel|play)\s*$",
+            r"|\b(?:concept art|artwork|art piece|illustration|sculpture|portrait|",
+            r"painting|photograph|photo|scene|character concept)(?:\s+piece)?\s+",
+            r"(?:entitled|dubbed|titled|called|named)\s*$",
+            r"|\b(?:portraying|capturing|embodying|representing|encapsulating|",
+            r"highlighting|symbolizing|depicting|depict|illustrating)\s+(?:the\s+|a\s+|an\s+)?",
+            r"(?:concept\s+of|theme\s+of|essence\s+of|idea\s+of|notion\s+of|",
+            r"feeling\s+of|sense\s+of|mood\s+of)?\s*$",
+            r"|\b(?:appears?\s+to\s+be|seems?\s+to\s+be|so-called|",
+            r"like\s+(?:a|an|the))\s*$",
+            r")\s*$"
+        ))
+        .unwrap()
+    })
+}
+
+fn non_display_after_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)^\s*(?:",
+            r"patterns?|motifs?|concept|theme|style|aesthetics?|",
+            r"vibe|metaphor|mood|atmosphere|",
+            r"from\s+the\s+(?:legend|series|film|movie|game)",
+            r")\b"
+        ))
+        .unwrap()
+    })
+}
+
+fn strong_text_cue_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)\b(?:",
+            r"says|saying|said|reads|reading|read|",
+            r"written|write|writes|writing|handwritten|scrawled|inscribed|inscription|",
+            r"spell|spells|spelled|spelling|",
+            r"engraved|etched|embossed|printed|stamped|stenciled|",
+            r"emblazoned|stitched|embroidered|carved|",
+            r"proclaim|proclaims|proclaiming|declare|declares|declaring|",
+            r"announces|announcing|announced|advertises|advertising|advertised|lists|listing|",
+            r"labeled|labelled|marked|captioned|",
+            r"word|words|text|letter|letters|lettering|phrase|slogan|motto|caption|",
+            r"headline|subheading|subtitle|tagline|heading|acronym|",
+            r"font|script|typography|calligraphy|graffiti|chalk|marker|",
+            r"number|message|watermark|monogram|initials",
+            r")\b"
+        ))
+        .unwrap()
+    })
+}
+
+fn dedicated_text_surface_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)\b(?:",
+            r"sign|signs|signboard|signpost|signage|billboard|banner|placard|marquee|",
+            r"chalkboard|whiteboard|blackboard|scoreboard|",
+            r"speech\s+bubble|thought\s+bubble|",
+            r"plaque|nameplate|license\s+plate|tombstone|gravestone|",
+            r"storefront|store\s+front|shopfront|",
+            r"book|books|book\s+cover|notebook|diary|journal|page|pages|spine|",
+            r"magazine|newspaper|poster|flyer|brochure|menu|business\s+card|postcard|",
+            r"invitation|ticket|receipt|certificate|diploma|album\s+cover|slide|presentation|",
+            r"advertisement|logo|",
+            r"label|labels|tag|tags|sticker|stickers|badge|patch|stamp",
+            r")\b"
+        ))
+        .unwrap()
+    })
+}
+
+fn print_design_media_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)\b(?:",
+            r"poster|flyer|brochure|menu|business\s+card|album\s+cover|book\s+cover|",
+            r"magazine\s+cover|newspaper|billboard|banner|signpost|placard|marquee|",
+            r"invitation|postcard|certificate|diploma|ticket|receipt|",
+            r"ppt|slide|presentation|advertisement|logo",
+            r")\b"
+        ))
+        .unwrap()
+    })
+}
+
+fn general_surface_cue_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)\b(?:",
+            r"cover|card|envelope|tattoo|bubble|screen|monitor|board|kiosk|booth|backdrop|",
+            r"mural|sidewalk|pavement|plate|",
+            r"jersey|shirt|t-shirt|hoodie|jacket|cap|hat|apron|",
+            r"mug|cup|bottle|jar|can|box|bag|package|packaging|",
+            r"cake|curtain|cloth|",
+            r"boat|truck|car|bus|train|plane|window|door|wall|canvas|paper|",
+            r"clock|calendar|flag|ribbon|trophy|medal",
+            r")\b"
+        ))
+        .unwrap()
+    })
+}
+
+fn explicit_render_cue_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)\b(?:",
+            r"display|displays|displaying|displayed|",
+            r"show|shows|showing|shown|showcasing|showcase|",
+            r"featuring|features|feature|featured|bearing|bears|",
+            r"painted|drawn|forming|formed|shaped|arranged|",
+            r"wrapped\s+with|",
+            r"across\s+(?:the|its)\s+(?:chest|front|back|side|top|sky|wall|window)|",
+            r"on\s+(?:the|its)\s+(?:front|back|side|chest|top|cover|spine|page|surface|wall|window|door)",
+            r")\b"
+        ))
+        .unwrap()
+    })
+}
+
+fn zh_text_cue_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r#""([^"\n]+)"|“([^”\n]+)”|「([^」\n]+)」|『([^』\n]+)』|'([^'\n]+)'|‘([^’\n]+)’"#,
+            r"(?:写着|写有|字样|文字|标语|招牌|横幅|海报|标题|书名|印着|印有|刻着|刻有|题字|书法|霓虹|灯牌|牌子|标签|字幕|广告牌|黑板|白板|纸条|信封|书皮|封面|名片|徽章|车牌|路牌|字体|大字|小字)",
         )
         .unwrap()
     })
 }
 
-fn quoted_double() -> &'static Regex {
+fn zh_non_display_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r#""([^"\n]*)"|“([^”\n]*)”"#).unwrap())
+    RE.get_or_init(|| Regex::new(r"(?:名为|模仿|致敬)\s*$").unwrap())
 }
 
-fn english_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[A-Za-z]+(?:\s+[A-Za-z]+)*$").unwrap())
-}
-
-fn spelling_pattern() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\s*\(spelled: [^\n)]*\)").unwrap())
-}
-
-fn annotation_v1() -> &'static Regex {
+fn abbrev_end_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^\s*\(spelled: [A-Za-z](?: [A-Za-z]| / [A-Za-z])*\)").unwrap()
+        Regex::new(r"(?i)\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|Mt|Est|No|Co|Inc|Ltd|vs|eg|ie|etc)\.$")
+            .unwrap()
     })
 }
 
-fn annotation_aug() -> &'static Regex {
+fn sent_split_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\s*\(spelled: [^()\n]+\)").unwrap())
+    RE.get_or_init(|| Regex::new(r"[.!?。！？\n](?:\s+|$)").unwrap())
 }
 
-fn annotation_v2() -> &'static Regex {
+fn colon_end_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^\s*\(spelled:\s*[^)\n]*\)").unwrap())
+    RE.get_or_init(|| Regex::new(r":\s*$").unwrap())
 }
 
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+fn escaped_char_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"\\(["'\\])"#).unwrap())
 }
 
-/// Finds non-overlapping quote matches following `routing.py`'s `QUOTE_PATTERN`
-/// (including `(?<!\w)'...'(?!\w)` check since Rust `regex` omits lookarounds).
-fn find_quote_matches(prompt: &str) -> Vec<(usize, usize)> {
-    let mut matches = Vec::new();
-    for m in quote_pattern().find_iter(prompt) {
-        let s = m.as_str();
-        if s.starts_with('\'') {
-            let prev_word = prompt[..m.start()]
-                .chars()
-                .next_back()
-                .map(is_word_char)
-                .unwrap_or(false);
-            let next_word = prompt[m.end()..]
-                .chars()
-                .next()
-                .map(is_word_char)
-                .unwrap_or(false);
-            if prev_word || next_word {
+fn closer_for(c: char) -> Option<char> {
+    match c {
+        '"' => Some('"'),
+        '\u{201c}' => Some('\u{201d}'),
+        '「' => Some('」'),
+        '『' => Some('』'),
+        '\'' => Some('\''),
+        '\u{2018}' => Some('\u{2019}'),
+        _ => None,
+    }
+}
+
+fn is_escaped(chars: &[char], pos: usize) -> bool {
+    let mut start = pos;
+    while start > 0 && chars[start - 1] == '\\' {
+        start -= 1;
+    }
+    (pos - start) % 2 == 1
+}
+
+fn is_word_apostrophe(chars: &[char], pos: usize) -> bool {
+    pos > 0
+        && pos + 1 < chars.len()
+        && chars[pos - 1].is_alphanumeric()
+        && chars[pos + 1].is_alphanumeric()
+}
+
+/// Match colloquial `'n'` (e.g. `rock 'n' roll`).
+fn match_colloquial_n(chars: &[char], pos: usize) -> Option<usize> {
+    if pos < 2 || pos + 4 >= chars.len() {
+        return None;
+    }
+    if !(chars[pos - 1].is_whitespace() && chars[pos - 2].is_ascii_lowercase()) {
+        return None;
+    }
+    if !matches!(chars[pos], '\'' | '\u{2018}') {
+        return None;
+    }
+    if chars[pos + 1] != 'n' {
+        return None;
+    }
+    if !matches!(chars[pos + 2], '\'' | '\u{2019}') {
+        return None;
+    }
+    let mut k = pos + 3;
+    let mut saw_ws = false;
+    while k < chars.len() && chars[k].is_whitespace() {
+        saw_ws = true;
+        k += 1;
+    }
+    if saw_ws && k < chars.len() && chars[k].is_ascii_lowercase() {
+        Some(pos + 3)
+    } else {
+        None
+    }
+}
+
+pub fn normalize_single_quotes(prompt: &str) -> String {
+    let chars: Vec<char> = prompt.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(prompt.len());
+    let mut pos = 0;
+
+    while pos < n {
+        if chars[pos..].starts_with(&['(', 's', 'p', 'e', 'l', 'l', 'e', 'd', ':']) {
+            if let Some(rel) = chars[pos + 8..].iter().position(|&c| c == ')') {
+                let end = pos + 8 + rel;
+                out.extend(&chars[pos..=end]);
+                pos = end + 1;
                 continue;
             }
         }
-        matches.push((m.start(), m.end()));
+
+        let ch = chars[pos];
+        if matches!(ch, '"' | '\u{201c}' | '「' | '『') && !is_escaped(&chars, pos) {
+            let closer = closer_for(ch).unwrap();
+            let mut end = pos + 1;
+            let mut found = false;
+            while end < n && chars[end] != '\r' && chars[end] != '\n' {
+                if chars[end] == closer && !is_escaped(&chars, end) {
+                    out.extend(&chars[pos..=end]);
+                    pos = end + 1;
+                    found = true;
+                    break;
+                }
+                end += 1;
+            }
+            if !found {
+                out.push(ch);
+                pos += 1;
+            }
+            continue;
+        }
+
+        if matches!(ch, '\'' | '\u{2018}') && !is_escaped(&chars, pos) {
+            if let Some(cn_end) = match_colloquial_n(&chars, pos) {
+                out.extend(&chars[pos..cn_end]);
+                pos = cn_end;
+                continue;
+            }
+            if is_word_apostrophe(&chars, pos) || (pos > 0 && chars[pos - 1].is_alphanumeric()) {
+                out.push(ch);
+                pos += 1;
+                continue;
+            }
+
+            let mut end = pos + 1;
+            let mut matched = None;
+            while end < n && chars[end] != '\r' && chars[end] != '\n' {
+                let is_valid = if ch == '\'' {
+                    chars[end] == '\''
+                } else {
+                    chars[end] == '\u{2019}' || chars[end] == '\''
+                };
+                if is_valid && !is_escaped(&chars, end) {
+                    if is_word_apostrophe(&chars, end)
+                        || (end + 1 < n && chars[end + 1].is_alphanumeric())
+                    {
+                        end += 1;
+                        continue;
+                    }
+                    matched = Some(end);
+                    break;
+                }
+                end += 1;
+            }
+            if let Some(m) = matched {
+                if m > pos + 1 {
+                    let inner: String = chars[pos + 1..m].iter().collect();
+                    if !inner.trim().is_empty() {
+                        out.push('"');
+                        out.push_str(&inner);
+                        out.push('"');
+                        pos = m + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        out.push(ch);
+        pos += 1;
     }
-    matches
+    out
 }
 
-pub fn triggers_writing(prompt: &str) -> bool {
-    for (start, end) in find_quote_matches(prompt) {
-        let quoted = &prompt[start..end];
-        let mut chars = quoted.chars();
-        chars.next();
-        chars.next_back();
-        if !chars.as_str().trim().is_empty() {
-            return true;
+/// Returns `(byte_start, byte_end, inner_string)` spans matching `find_quoted_spans`.
+fn find_quoted_spans(prompt: &str) -> Vec<(usize, usize, String)> {
+    let chars: Vec<char> = prompt.chars().collect();
+    let mut byte_idx: Vec<usize> = prompt.char_indices().map(|(i, _)| i).collect();
+    byte_idx.push(prompt.len());
+    let n = chars.len();
+    let mut spans = Vec::new();
+    let mut pos = 0;
+
+    while pos < n {
+        if chars[pos..].starts_with(&['(', 's', 'p', 'e', 'l', 'l', 'e', 'd', ':']) {
+            if let Some(rel) = chars[pos + 8..].iter().position(|&c| c == ')') {
+                pos = pos + 8 + rel + 1;
+                continue;
+            }
         }
+        let opener = chars[pos];
+        let Some(closer) = closer_for(opener) else {
+            pos += 1;
+            continue;
+        };
+        if is_escaped(&chars, pos) {
+            pos += 1;
+            continue;
+        }
+        if matches!(opener, '\'' | '\u{2018}') {
+            if let Some(cn_end) = match_colloquial_n(&chars, pos) {
+                pos = cn_end;
+                continue;
+            }
+            if is_word_apostrophe(&chars, pos) || (pos > 0 && chars[pos - 1].is_alphanumeric()) {
+                pos += 1;
+                continue;
+            }
+        }
+        let mut end = pos + 1;
+        let mut found = false;
+        while end < n && chars[end] != '\r' && chars[end] != '\n' {
+            let is_valid = if opener == '\u{2018}' {
+                chars[end] == closer || chars[end] == '\''
+            } else {
+                chars[end] == closer
+            };
+            if is_valid && !is_escaped(&chars, end) {
+                if matches!(opener, '\'' | '\u{2018}')
+                    && (is_word_apostrophe(&chars, end)
+                        || (end + 1 < n && chars[end + 1].is_alphanumeric()))
+                {
+                    end += 1;
+                    continue;
+                }
+                let inner: String = chars[pos + 1..end].iter().collect();
+                spans.push((byte_idx[pos], byte_idx[end + 1], inner));
+                pos = end + 1;
+                found = true;
+                break;
+            }
+            end += 1;
+        }
+        if !found {
+            pos += 1;
+        }
+    }
+    spans
+}
+
+fn sentence_bounds(text: &str, start: usize, end: usize) -> (usize, usize) {
+    let mut s_start = 0usize;
+    for m in sent_split_re().find_iter(&text[..start]) {
+        if text.as_bytes()[m.start()] == b'.' && abbrev_end_re().is_match(&text[..m.start() + 1]) {
+            continue;
+        }
+        s_start = m.end();
+    }
+    let mut s_end = text.len();
+    for m in sent_split_re().find_iter(&text[end..]) {
+        let abs_dot = end + m.start();
+        if text.as_bytes()[abs_dot] == b'.' && abbrev_end_re().is_match(&text[..abs_dot + 1]) {
+            continue;
+        }
+        s_end = abs_dot + 1;
+        break;
+    }
+    (s_start, s_end)
+}
+
+fn tail_chars(s: &str, max_chars: usize) -> &str {
+    let mut idx = s.len();
+    let mut count = 0;
+    for (i, _) in s.char_indices().rev() {
+        idx = i;
+        count += 1;
+        if count >= max_chars {
+            break;
+        }
+    }
+    if count < max_chars { s } else { &s[idx..] }
+}
+
+fn head_chars(s: &str, max_chars: usize) -> &str {
+    for (count, (i, _)) in s.char_indices().enumerate() {
+        if count == max_chars {
+            return &s[..i];
+        }
+    }
+    s
+}
+
+fn is_display_text_span(prompt: &str, start: usize, end: usize, content: &str) -> bool {
+    if content.trim().is_empty() {
+        return false;
+    }
+    let (s_start, s_end) = sentence_bounds(prompt, start, end);
+    let before_sent = &prompt[s_start..start];
+    let after_sent = &prompt[end..s_end];
+    let near_before = tail_chars(before_sent, 70);
+    let near_after = head_chars(after_sent, 55);
+
+    if non_display_before_re().is_match(near_before) || non_display_after_re().is_match(near_after)
+    {
+        return false;
+    }
+    let opener = prompt[start..].chars().next().unwrap_or('\0');
+    if opener == '\u{201c}' && zh_non_display_re().is_match(near_before) {
+        return false;
+    }
+    if matches!(opener, '「' | '『') {
+        return true;
+    }
+
+    let sent_without_span = format!("{before_sent} {after_sent}");
+    if zh_text_cue_re().is_match(&sent_without_span)
+        || strong_text_cue_re().is_match(&sent_without_span)
+        || dedicated_text_surface_re().is_match(&sent_without_span)
+        || (general_surface_cue_re().is_match(&sent_without_span)
+            && explicit_render_cue_re().is_match(&sent_without_span))
+        || print_design_media_re().is_match(prompt)
+        || colon_end_re().is_match(near_before)
+    {
+        return true;
     }
     false
 }
 
-fn spell_words(target: &str) -> String {
-    target
+fn format_spelling_v2(target: &str) -> String {
+    let cleaned = escaped_char_re().replace_all(target, "$1");
+    cleaned
         .split_whitespace()
         .map(|w| {
             let mut s = String::new();
@@ -106,243 +488,30 @@ fn spell_words(target: &str) -> String {
         .join(" / ")
 }
 
-fn add_spelling_v1(prompt: &str) -> String {
-    let mut out = String::with_capacity(prompt.len() + 64);
-    let mut last = 0;
-    for caps in quoted_double().captures_iter(prompt) {
-        let m = caps.get(0).unwrap();
-        out.push_str(&prompt[last..m.start()]);
-        let target = caps
-            .get(1)
-            .or_else(|| caps.get(2))
-            .map(|x| x.as_str())
-            .unwrap_or("");
-        if !english_re().is_match(target) || annotation_v1().is_match(&prompt[m.end()..]) {
-            out.push_str(m.as_str());
-        } else {
-            out.push_str(m.as_str());
-            out.push_str(" (spelled: ");
-            out.push_str(&spell_words(target));
-            out.push(')');
-        }
-        last = m.end();
-    }
-    out.push_str(&prompt[last..]);
-    out
-}
-
-fn augment_caption(caption: &str) -> String {
-    if !quoted_double().is_match(caption) {
-        return caption.to_string();
-    }
-    let augmented = add_spelling_v1(caption);
-    let mut out = String::with_capacity(augmented.len() + 64);
-    let mut last = 0;
-    for caps in quoted_double().captures_iter(&augmented) {
-        let m = caps.get(0).unwrap();
-        out.push_str(&augmented[last..m.start()]);
-        let target = caps
-            .get(1)
-            .or_else(|| caps.get(2))
-            .map(|x| x.as_str())
-            .unwrap_or("");
-        if target.trim().is_empty() || annotation_aug().is_match(&augmented[m.end()..]) {
-            out.push_str(m.as_str());
-        } else {
-            out.push_str(m.as_str());
-            out.push_str(" (spelled: ");
-            out.push_str(&spell_words(target));
-            out.push(')');
-        }
-        last = m.end();
-    }
-    out.push_str(&augmented[last..]);
-    out
-}
-
-fn spell_prompt(prompt: &str) -> String {
-    let matches = find_quote_matches(prompt);
-    let mut out = String::with_capacity(prompt.len() + 64);
-    let mut last = 0;
-    for (start, end) in matches {
-        out.push_str(&prompt[last..start]);
-        let quoted = &prompt[start..end];
-        if spelling_pattern().is_match(&prompt[end..]) {
-            out.push_str(quoted);
-        } else {
-            let first_ch = quoted.chars().next().unwrap();
-            if first_ch == '"' || first_ch == '\u{201c}' {
-                out.push_str(&augment_caption(quoted));
-            } else {
-                let mut inner = quoted.chars();
-                inner.next();
-                inner.next_back();
-                let canonical = format!("\"{}\"", inner.as_str());
-                let aug = augment_caption(&canonical);
-                out.push_str(quoted);
-                out.push_str(&aug[canonical.len()..]);
-            }
-        }
-        last = end;
-    }
-    out.push_str(&prompt[last..]);
-    out
-}
-
-fn is_escaped(chars: &[char], pos: usize) -> bool {
-    let mut start = pos;
-    while start > 0 && chars[start - 1] == '\\' {
-        start -= 1;
-    }
-    (pos - start) % 2 == 1
-}
-
-fn is_apostrophe(chars: &[char], pos: usize) -> bool {
-    pos > 0
-        && pos + 1 < chars.len()
-        && chars[pos - 1].is_alphanumeric()
-        && chars[pos + 1].is_alphanumeric()
-}
-
-fn closer_for(c: char) -> Option<char> {
-    match c {
-        '"' => Some('"'),
-        '\'' => Some('\''),
-        '\u{201c}' => Some('\u{201d}'),
-        '\u{2018}' => Some('\u{2019}'),
-        _ => None,
-    }
-}
-
-/// Returns `(char_start, char_end, inner_string)` spans matching `add_spelling_v2._quoted_spans`.
-fn quoted_spans_v2(prompt: &str) -> Vec<(usize, usize, String)> {
-    let chars: Vec<char> = prompt.chars().collect();
-    let mut spans = Vec::new();
-    let mut pos = 0;
-    while pos < chars.len() {
-        if chars[pos..].starts_with(&['(', 's', 'p', 'e', 'l', 'l', 'e', 'd', ':']) {
-            if let Some(rel) = chars[pos + 8..].iter().position(|&c| c == ')') {
-                pos = pos + 8 + rel + 1;
-                continue;
-            }
-        }
-        let opener = chars[pos];
-        let Some(closer) = closer_for(opener) else {
-            pos += 1;
-            continue;
-        };
-        if is_escaped(&chars, pos)
-            || ((opener == '\'' || opener == '\u{2018}') && is_apostrophe(&chars, pos))
-        {
-            pos += 1;
-            continue;
-        }
-        if (opener == '\'' || opener == '\u{2018}') && pos > 0 && chars[pos - 1].is_alphanumeric() {
-            pos += 1;
-            continue;
-        }
-        let mut end = pos + 1;
-        let mut found = false;
-        while end < chars.len() && chars[end] != '\r' && chars[end] != '\n' {
-            if chars[end] == closer && !is_escaped(&chars, end) {
-                if (closer == '\'' || closer == '\u{2019}') && is_apostrophe(&chars, end) {
-                    end += 1;
-                    continue;
-                }
-                let inner: String = chars[pos + 1..end].iter().collect();
-                spans.push((pos, end + 1, inner));
-                pos = end + 1;
-                found = true;
-                break;
-            }
-            end += 1;
-        }
-        if !found {
-            pos += 1;
-        }
-    }
-    spans
-}
-
-fn unescape_quote_chars(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(&nxt) = chars.peek() {
-                if nxt == '"' || nxt == '\'' || nxt == '\\' {
-                    out.push(nxt);
-                    chars.next();
-                    continue;
-                }
-            }
-        }
-        out.push(c);
-    }
-    out
-}
-
-fn is_unicode_punctuation(c: char) -> bool {
-    c.is_ascii_punctuation()
-        || matches!(
-            c,
-            '\u{2010}'..='\u{2027}'
-                | '\u{2030}'..='\u{205E}'
-                | '\u{3001}'..='\u{301F}'
-                | '\u{FF01}'..='\u{FF0F}'
-                | '\u{FF1A}'..='\u{FF20}'
-                | '\u{FF3B}'..='\u{FF40}'
-                | '\u{FF5B}'..='\u{FF65}'
-        )
-}
-
-fn add_spelling_v2(prompt: &str) -> String {
-    let chars: Vec<char> = prompt.chars().collect();
-    // Map char indices to byte offsets
-    let mut byte_offs: Vec<usize> = prompt.char_indices().map(|(b, _)| b).collect();
-    byte_offs.push(prompt.len());
-
-    let mut out = String::with_capacity(prompt.len() + 64);
-    let mut cursor = 0usize;
-    for (_start, end, target) in quoted_spans_v2(prompt) {
-        if target.trim().is_empty() || annotation_v2().is_match(&prompt[byte_offs[end]..]) {
-            continue;
-        }
-        let clean = unescape_quote_chars(&target);
-        let spelled = spell_words(&clean);
-        out.push_str(&prompt[byte_offs[cursor]..byte_offs[end]]);
-        out.push_str(" (spelled: ");
-        out.push_str(&spelled);
-        out.push(')');
-        cursor = end;
-    }
-    out.push_str(&prompt[byte_offs[cursor]..]);
-    let _ = chars;
-    out
-}
-
-/// Exact equivalent of `inference.py::route_prompt(prompt)`.
-/// Returns `(processed_prompt, use_writing_lora)`.
+/// Route a prompt using 0.2.0 `display_text_routing` and return `(final_prompt, use_writing_lora)`.
 pub fn route_prompt(prompt: &str) -> (String, bool) {
-    if !triggers_writing(prompt) {
-        return (prompt.to_string(), false);
+    let normalized = normalize_single_quotes(prompt);
+    let spans: Vec<(usize, usize, String)> = find_quoted_spans(&normalized)
+        .into_iter()
+        .filter(|(s, e, c)| is_display_text_span(&normalized, *s, *e, c))
+        .collect();
+    if spans.is_empty() {
+        return (normalized, false);
     }
-    let chars: Vec<char> = prompt.chars().collect();
-    let spans = quoted_spans_v2(prompt);
-    let needs_v2 = spans.iter().any(|(start, _, target)| {
-        let opener = chars[*start];
-        opener == '\''
-            || opener == '\u{2018}'
-            || target
-                .chars()
-                .any(|ch| ch.is_numeric() || is_unicode_punctuation(ch))
-    });
-    let processed = if needs_v2 {
-        add_spelling_v2(prompt)
-    } else {
-        spell_prompt(prompt)
-    };
-    (processed, true)
+
+    let mut out = String::with_capacity(normalized.len() + 64);
+    let mut cursor = 0usize;
+    for (_start, end, target) in &spans {
+        if target.trim().is_empty() || annotation_re().is_match(&normalized[*end..]) {
+            continue;
+        }
+        let suffix = format!(" (spelled: {})", format_spelling_v2(target));
+        out.push_str(&normalized[cursor..*end]);
+        out.push_str(&suffix);
+        cursor = *end;
+    }
+    out.push_str(&normalized[cursor..]);
+    (out, true)
 }
 
 #[cfg(test)]
@@ -350,19 +519,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_route_prompt_plain() {
-        let (p, w) = route_prompt("A red fox in snow.");
-        assert!(!w);
-        assert_eq!(p, "A red fox in snow.");
-    }
+    fn test_upstream_020_prompt_routing_cases() {
+        let cases = [
+            ("It's a sunny day and I don't know why.", "It's a sunny day and I don't know why.", false),
+            ("Blending rock 'n' roll and jazz.", "Blending rock 'n' roll and jazz.", false),
+            ("The cats' toys are on the floor.", "The cats' toys are on the floor.", false),
+            (r#"A wooden "Joe's Diner" sign by the road."#, r#"A wooden "Joe's Diner" sign by the road."#, true),
+            ("A rustic sign for 'Joe's Diner' at dusk.", r#"A rustic sign for "Joe's Diner" at dusk."#, true),
+            (r#"A weathered metal sign outside Joe's "Diner & Grill"."#, r#"A weathered metal sign outside Joe's "Diner & Grill"."#, true),
+            (r#"A polished brass door plaque for Dr. Lee's "Dental Clinic"."#, r#"A polished brass door plaque for Dr. Lee's "Dental Clinic"."#, true),
+            ("A cloth-bound book with 'Field Notes' on the spine.", r#"A cloth-bound book with "Field Notes" on the spine."#, true),
+            (r#"A golden retriever having the "best" day at the beach."#, r#"A golden retriever having the "best" day at the beach."#, false),
+            ("A landscape painted in the style of Monet's 'Impression, Sunrise'.", r#"A landscape painted in the style of Monet's "Impression, Sunrise"."#, false),
+            (r#"A digital painting called "Autumn Solitude" by a foggy lake."#, r#"A digital painting called "Autumn Solitude" by a foggy lake."#, false),
+            ("A sign that says 'It's sunny, don't stop!' on the wall.", r#"A sign that says "It's sunny, don't stop!" on the wall."#, true),
+        ];
+        for (raw, exp_norm, exp_trig) in cases {
+            assert_eq!(normalize_single_quotes(raw), exp_norm, "norm mismatch: {raw}");
+            let (_, trig) = route_prompt(raw);
+            assert_eq!(trig, exp_trig, "trigger mismatch: {raw}");
+        }
 
-    #[test]
-    fn test_route_prompt_quoted() {
-        let (p, w) = route_prompt(r#"A teal enamel sign reading "OPEN LATE" in a window"#);
-        assert!(w);
+        let (mixed_out, mixed_trig) = route_prompt("A sign reading 「OPEN」 and '24/7'");
+        assert!(mixed_trig);
         assert_eq!(
-            p,
-            r#"A teal enamel sign reading "OPEN LATE" (spelled: O P E N / L A T E) in a window"#
+            mixed_out,
+            r#"A sign reading 「OPEN」 (spelled: O P E N) and "24/7" (spelled: 2 4 / 7)"#
         );
+
+        let (zh_out, zh_trig) = route_prompt("A shop banner showing 「拉面」 and 'RAMEN'");
+        assert!(zh_trig);
+        assert!(zh_out.contains("(spelled: 拉 面)"));
+        assert!(zh_out.contains("(spelled: R A M E N)"));
     }
 }

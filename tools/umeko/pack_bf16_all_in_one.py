@@ -762,6 +762,7 @@ def pack_all_in_one(args):
                 ),
                 "entrypoint": "scripts/provider.py:create_provider",
                 "generationCapabilities": ["image"],
+                "提示词说明": "此模型仅支持英文提示词",
                 "auth": {
                     "fields": [
                         {
@@ -774,7 +775,10 @@ def pack_all_in_one(args):
                 },
             },
         )
-        write_json(folder / "config.json", {"preset": "quality", "threads": 0, "backend": "auto"})
+        write_json(
+            folder / "config.json",
+            {"preset": "quality", "threads": 0, "backend": "auto", "提示词说明": "此模型仅支持英文提示词"},
+        )
         write_json(
             folder / "config.schema.json",
             {
@@ -783,6 +787,12 @@ def pack_all_in_one(args):
                     "preset": {"type": "string", "enum": ["fast", "balanced", "quality"]},
                     "threads": {"type": "integer"},
                     "backend": {"type": "string", "enum": ["auto", "cpu"]},
+                    "提示词说明": {
+                        "type": "string",
+                        "title": "提示词说明",
+                        "description": "给模型阅读的当前供应商提示词模板 / Prompt guide for the chat model",
+                        "default": "此模型仅支持英文提示词",
+                    },
                 },
                 "additionalProperties": False,
             },

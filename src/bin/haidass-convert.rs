@@ -483,6 +483,24 @@ fn main() -> Result<()> {
     )?;
     println!("  [3/3] VAE Decoder packed in {:.2}s", t_vae.elapsed().as_secs_f64());
 
+    let count_head_path = args.model_dir.join("counting_head/head.npz");
+    let has_count_head =
+        haidass_image_rs::counting_head::export_counting_head_npz(&mut writer, &count_head_path)?;
+    if has_count_head {
+        println!("  [4/4] Counting Head (0.2.0) packed from {}", count_head_path.display());
+    }
+    writer.set_meta(
+        "model_version",
+        serde_json::Value::String(
+            if has_count_head || norm_rem.is_empty() {
+                "0.2.0"
+            } else {
+                "0.0.1"
+            }
+            .to_string(),
+        ),
+    );
+
     writer.finish()?;
     let main_mb = std::fs::metadata(&args.output)?.len() as f64 / (1024.0 * 1024.0);
     println!(

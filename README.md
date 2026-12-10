@@ -236,10 +236,11 @@ Release builds compiled with Rust 1.100.0 and run with 8 Rayon threads. The scal
    - Exploits Qwen-Image-2.1's `t=0` causal text conditioning: text tokens run through all 34 blocks **once** (~160 ms), caching post-RoPE `(K_text, V_text)` for all denoising steps with zero accuracy loss.
    - Denoising steps batch conditional & unconditional image streams (`M = 2048`) into a single GEMM pass per projection with zero heap allocations inside the loop.
 
-4. **Zero-Overhead Pre-Merged Writing LoRA + Exact Quote Routing**
-   - Exact Rust port of `routing.py`, `add_spelling.py`, `add_spelling_v2.py`, and `spelling.py`.
-   - Rank-128 / alpha-256 `writing_lora` is merged in FP32 during conversion (`haidass-q8-writing.himg`), loaded on demand via `mmap` when prompts contain quoted text (`"..."`, `“...”`, `「...」`, etc.) with **0% runtime LoRA overhead**.
-   - Folds all 69 `dit_norm_precision.safetensors` FP32 remainders cleanly during conversion.
+4. **Zero-Overhead Pre-Merged Writing LoRA + 0.2.0 Prompt Routing & Counting Head**
+   - Exact Rust port of 0.2.0 `runtime/prompt_routing.py` (`display_text_routing`), `runtime/spelling.py`, and `counting_head/` (`count_vocab.py`, `count_parser.py`, `count_n_rank.py`, `sampling.py`).
+   - Rank-128 / alpha-256 `writing_lora` is merged in FP32 during conversion (`haidass-q8-writing.himg`), loaded on demand via `mmap` when prompts contain quoted display text (`"..."`, `“...”`, `「...」`, etc.) with **0% runtime LoRA overhead**.
+   - `counting_head/head.npz` is packed directly into the `.himg` bundle; when an exact COCO object count prompt is detected (e.g. `"three red apples on a wooden table"`), `haidass-infer` automatically runs 8 candidate 5-step prefixes tapping layer-25 conditional tokens, ranks them in pure Rust, and finishes only the highest-scoring candidate (`--count-head on|off`, default `on`).
+   - Folds any legacy `dit_norm_precision.safetensors` FP32 remainders automatically (optional in 0.2.0 where `dit.safetensors` is already FP32).
 
 5. **Stripped & Quantized 2D VAE Decoder + Qwen3-0.6B Text Encoder**
    - Strips unused VAE `encoder`, `quant_conv`, and video `time_conv` weights (`1,288 MB -> ~210 MB`), keeps boundary convs (`post_quant_conv`, `conv_in`, `conv_out`) in FP32, and runs all inner 3×3 convolutions via tiled `HWC` im2col + AVX-VNNI GEMM (~3.8–4.5 s for 512×512).

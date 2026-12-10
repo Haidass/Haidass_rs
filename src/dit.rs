@@ -10,7 +10,9 @@
 //! - Configurable Euler / Heun / Midpoint ODE samplers, optional TeaCache step skipping,
 //!   and optional late-step CFG skipping.
 
+use crate::counting_head::{pool_count_features, CountRanker, NUM_CANDIDATES};
 use crate::format::{HimgFile, QuantMatrixView, TensorDType};
+use crate::rng::Rng;
 use crate::simd::{
     axpy_f32, dot_f32, gated_residual_add, gelu_tanh, layer_norm_modulate, linear, matmul_f32,
     pack_attn_k_q8, pack_attn_v_q8, rms_norm_inplace, sdpa_f32_qchunk, sdpa_qchunk, silu,
@@ -74,6 +76,7 @@ impl Default for SampleConfig {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct SampleStats {
     pub prefill_ms: f64,
     pub denoise_ms: f64,
@@ -203,6 +206,15 @@ fn apply_rope_interleaved(vec: &mut [f32], cos: &[f32], sin: &[f32]) {
         vec[2 * j] = a * c - b * s;
         vec[2 * j + 1] = b * c + a * s;
     }
+}
+
+/// Result of `sample_with_count_head`, including candidate ranking diagnostics.
+#[derive(Debug, Clone)]
+pub struct CountRankResult {
+    pub selected_index: usize,
+    pub selected_seed: u64,
+    pub scores: Vec<f64>,
+    pub stats: SampleStats,
 }
 
 impl<'a> DitModel<'a> {
@@ -490,6 +502,185 @@ impl<'a> DitModel<'a> {
         )
     }
 
+    /// Run full denoising loop with 0.2.0 counting-head 8-candidate prefix ranking.
+    ///
+    /// Computes the text prefix KV-cache once, runs `ranker.step` (5) prefix steps for each of
+    /// the 8 candidate seeds while tapping conditional-stream tokens at `ranker.layer` (25),
+    /// selects the highest-scoring candidate for `target_count`, and resumes it to `cfg.steps`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_with_count_head(
+        &self,
+        latent_chw: &mut [f32],
+        seeds: &[u64; NUM_CANDIDATES],
+        cond_ctx: &[f32],
+        cond_len: usize,
+        uncond_ctx: &[f32],
+        uncond_len: usize,
+        cfg: &SampleConfig,
+        ranker: &CountRanker,
+        target_count: usize,
+        progress_cb: impl FnMut(usize, usize, f64),
+    ) -> CountRankResult {
+        self.sample_with_count_head_impl(
+            latent_chw,
+            seeds,
+            cond_ctx,
+            cond_len,
+            uncond_ctx,
+            uncond_len,
+            cfg,
+            ranker,
+            target_count,
+            #[cfg(haidass_coreml)]
+            None,
+            progress_cb,
+        )
+        .expect("CPU DiT counting-head sampling is infallible")
+    }
+
+    #[cfg(haidass_coreml)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_with_count_head_coreml(
+        &self,
+        latent_chw: &mut [f32],
+        seeds: &[u64; NUM_CANDIDATES],
+        cond_ctx: &[f32],
+        cond_len: usize,
+        uncond_ctx: &[f32],
+        uncond_len: usize,
+        cfg: &SampleConfig,
+        ranker: &CountRanker,
+        target_count: usize,
+        coreml: &mut CoreMlDit,
+        progress_cb: impl FnMut(usize, usize, f64),
+    ) -> Result<CountRankResult> {
+        self.sample_with_count_head_impl(
+            latent_chw,
+            seeds,
+            cond_ctx,
+            cond_len,
+            uncond_ctx,
+            uncond_len,
+            cfg,
+            ranker,
+            target_count,
+            Some(coreml),
+            progress_cb,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sample_with_count_head_impl(
+        &self,
+        latent_chw: &mut [f32],
+        seeds: &[u64; NUM_CANDIDATES],
+        cond_ctx: &[f32],
+        cond_len: usize,
+        uncond_ctx: &[f32],
+        uncond_len: usize,
+        cfg: &SampleConfig,
+        ranker: &CountRanker,
+        target_count: usize,
+        #[cfg(haidass_coreml)] mut coreml: Option<&mut CoreMlDit>,
+        mut progress_cb: impl FnMut(usize, usize, f64),
+    ) -> Result<CountRankResult> {
+        let cells = cfg.latent_h * cfg.latent_w;
+        assert_eq!(latent_chw.len(), DIT_IN_CH * cells);
+        let prefix_steps = ranker.step.min(cfg.steps);
+        let tap_step = prefix_steps.saturating_sub(1);
+        let tap_layer = ranker.layer.saturating_sub(1);
+
+        let t0 = Instant::now();
+        let kv_cond = self.prefill_text(cond_ctx, cond_len);
+        let kv_uncond = self.prefill_text(uncond_ctx, uncond_len);
+        let rope_img_c = RopeTable::build_image(cond_len, cfg.latent_h, cfg.latent_w);
+        let rope_img_u = RopeTable::build_image(uncond_len, cfg.latent_h, cfg.latent_w);
+        #[cfg(haidass_coreml)]
+        if let Some(backend) = coreml.as_deref_mut() {
+            backend.prepare(&kv_cond, &kv_uncond, &rope_img_c, &rope_img_u)?;
+        }
+        let prefill_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let grid = build_timestep_grid(cfg.steps, cfg.timestep_shift);
+        let mut ws = StepWorkspace::new(2 * cells, cells);
+
+        let t_denoise = Instant::now();
+        let mut total_evals = 0usize;
+        let mut cached_steps = 0usize;
+        let mut cfg_skipped_steps = 0usize;
+
+        let mut candidates: Vec<Vec<f32>> = Vec::with_capacity(NUM_CANDIDATES);
+        let mut features: Vec<Vec<f32>> = Vec::with_capacity(NUM_CANDIDATES);
+
+        for &seed in seeds.iter() {
+            let mut cand = vec![0.0f32; DIT_IN_CH * cells];
+            let mut rng = Rng::from_seed(seed);
+            rng.fill_randn(&mut cand);
+
+            let mut tapped = Vec::new();
+            let (evals, cached, skipped) = self.run_step_range(
+                &mut cand,
+                0,
+                prefix_steps,
+                &grid,
+                &kv_cond,
+                &kv_uncond,
+                &rope_img_c,
+                &rope_img_u,
+                cfg,
+                &mut ws,
+                Some((tap_step, tap_layer, &mut tapped)),
+                #[cfg(haidass_coreml)]
+                None,
+                |_, _, _| {},
+            )?;
+            total_evals += evals;
+            cached_steps += cached;
+            cfg_skipped_steps += skipped;
+
+            let pooled = pool_count_features(&tapped, cfg.latent_h, cfg.latent_w, DIT_DIM);
+            features.push(pooled);
+            candidates.push(cand);
+        }
+
+        let (best_idx, scores) = ranker.select_best(&features, target_count);
+        latent_chw.copy_from_slice(&candidates[best_idx]);
+        drop(candidates);
+
+        let (evals, cached, skipped) = self.run_step_range(
+            latent_chw,
+            prefix_steps,
+            cfg.steps,
+            &grid,
+            &kv_cond,
+            &kv_uncond,
+            &rope_img_c,
+            &rope_img_u,
+            cfg,
+            &mut ws,
+            None,
+            #[cfg(haidass_coreml)]
+            coreml.as_deref_mut(),
+            &mut progress_cb,
+        )?;
+        total_evals += evals;
+        cached_steps += cached;
+        cfg_skipped_steps += skipped;
+
+        Ok(CountRankResult {
+            selected_index: best_idx,
+            selected_seed: seeds[best_idx],
+            scores,
+            stats: SampleStats {
+                prefill_ms,
+                denoise_ms: t_denoise.elapsed().as_secs_f64() * 1000.0,
+                total_evals,
+                cached_steps,
+                cfg_skipped_steps,
+            },
+        })
+    }
+
     fn sample_impl(
         &self,
         latent_chw: &mut [f32],
@@ -517,21 +708,57 @@ impl<'a> DitModel<'a> {
         let prefill_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         // 2. Build timestep schedule
-        let steps = cfg.steps;
-        let mut grid = Vec::with_capacity(steps + 1);
-        for i in 0..=steps {
-            let mut g = 1.0 - (i as f32) / (steps as f32);
-            if cfg.timestep_shift != 1.0 {
-                let s = cfg.timestep_shift;
-                g = s * g / (1.0 + (s - 1.0) * g);
-            }
-            grid.push(g);
-        }
+        let grid = build_timestep_grid(cfg.steps, cfg.timestep_shift);
 
         // 3. Pre-allocate ALL scratch buffers ONCE (zero heap allocations inside loop)
-        let max_m = 2 * cells;
-        let mut ws = StepWorkspace::new(max_m, cells);
+        let mut ws = StepWorkspace::new(2 * cells, cells);
 
+        let t_denoise = Instant::now();
+        let (total_evals, cached_steps, cfg_skipped_steps) = self.run_step_range(
+            latent_chw,
+            0,
+            cfg.steps,
+            &grid,
+            &kv_cond,
+            &kv_uncond,
+            &rope_img_c,
+            &rope_img_u,
+            cfg,
+            &mut ws,
+            None,
+            #[cfg(haidass_coreml)]
+            coreml.as_deref_mut(),
+            &mut progress_cb,
+        )?;
+
+        Ok(SampleStats {
+            prefill_ms,
+            denoise_ms: t_denoise.elapsed().as_secs_f64() * 1000.0,
+            total_evals,
+            cached_steps,
+            cfg_skipped_steps,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_step_range(
+        &self,
+        latent_chw: &mut [f32],
+        start_step: usize,
+        end_step: usize,
+        grid: &[f32],
+        kv_cond: &PrefixKvCache,
+        kv_uncond: &PrefixKvCache,
+        rope_img_c: &RopeTable,
+        rope_img_u: &RopeTable,
+        cfg: &SampleConfig,
+        ws: &mut StepWorkspace,
+        mut tap: Option<(usize, usize, &mut Vec<f32>)>,
+        #[cfg(haidass_coreml)] mut coreml: Option<&mut CoreMlDit>,
+        mut progress_cb: impl FnMut(usize, usize, f64),
+    ) -> Result<(usize, usize, usize)> {
+        let cells = cfg.latent_h * cfg.latent_w;
+        let steps = cfg.steps;
         let mut total_evals = 0usize;
         let mut cached_steps = 0usize;
         let mut cfg_skipped_steps = 0usize;
@@ -545,8 +772,7 @@ impl<'a> DitModel<'a> {
         let mut vel2 = vec![0.0f32; cells * DIT_IN_CH];
         let mut latent_tmp = vec![0.0f32; DIT_IN_CH * cells];
 
-        let t_denoise = Instant::now();
-        for step in 0..steps {
+        for step in start_step..end_step {
             let t_cur = grid[step];
             let t_next = grid[step + 1];
             let dt = t_next - t_cur; // negative
@@ -557,11 +783,14 @@ impl<'a> DitModel<'a> {
                 cfg_skipped_steps += 1;
             }
 
-            // Optional TeaCache skip check (only on interior Euler steps)
+            let want_tap = matches!(&tap, Some((s, _, _)) if *s == step);
+
+            // Optional TeaCache skip check (only on interior Euler steps, never on a tapped step)
             let mut reused = false;
-            if cfg.cache_thresh > 0.0
+            if !want_tap
+                && cfg.cache_thresh > 0.0
                 && cfg.sampler == Sampler::Euler
-                && step > 1
+                && step > start_step + 1
                 && step + 2 < steps
                 && !cached_vel.is_empty()
             {
@@ -569,7 +798,7 @@ impl<'a> DitModel<'a> {
                     latent_chw,
                     cells,
                     t_cur,
-                    &mut ws,
+                    ws,
                     &prev_mod_in,
                 );
                 accum_rel_diff += rel;
@@ -584,6 +813,11 @@ impl<'a> DitModel<'a> {
 
             if !reused {
                 let use_fp32_attn = cfg.fp32_attention || self.is_unquantized();
+                let step_tap = if want_tap {
+                    tap.as_mut().map(|(_, layer, buf)| (*layer, &mut **buf))
+                } else {
+                    None
+                };
                 self.eval_velocity(
                     latent_chw,
                     cells,
@@ -591,17 +825,18 @@ impl<'a> DitModel<'a> {
                     cfg.cfg,
                     use_cfg,
                     use_fp32_attn,
-                    &kv_cond,
-                    &kv_uncond,
-                    &rope_img_c,
-                    &rope_img_u,
-                    &mut ws,
+                    kv_cond,
+                    kv_uncond,
+                    rope_img_c,
+                    rope_img_u,
+                    ws,
                     &mut vel,
                     if cfg.cache_thresh > 0.0 {
                         Some(&mut prev_mod_in)
                     } else {
                         None
                     },
+                    step_tap,
                     #[cfg(haidass_coreml)]
                     coreml.as_deref_mut(),
                 )?;
@@ -630,12 +865,13 @@ impl<'a> DitModel<'a> {
                         cfg.cfg,
                         use_cfg_mid,
                         use_fp32_attn,
-                        &kv_cond,
-                        &kv_uncond,
-                        &rope_img_c,
-                        &rope_img_u,
-                        &mut ws,
+                        kv_cond,
+                        kv_uncond,
+                        rope_img_c,
+                        rope_img_u,
+                        ws,
                         &mut vel2,
+                        None,
                         None,
                         #[cfg(haidass_coreml)]
                         coreml.as_deref_mut(),
@@ -659,12 +895,13 @@ impl<'a> DitModel<'a> {
                             cfg.cfg,
                             use_cfg_next,
                             use_fp32_attn,
-                            &kv_cond,
-                            &kv_uncond,
-                            &rope_img_c,
-                            &rope_img_u,
-                            &mut ws,
+                            kv_cond,
+                            kv_uncond,
+                            rope_img_c,
+                            rope_img_u,
+                            ws,
                             &mut vel2,
+                            None,
                             None,
                             #[cfg(haidass_coreml)]
                             coreml.as_deref_mut(),
@@ -681,13 +918,7 @@ impl<'a> DitModel<'a> {
             progress_cb(step + 1, steps, step_start.elapsed().as_secs_f64() * 1000.0);
         }
 
-        Ok(SampleStats {
-            prefill_ms,
-            denoise_ms: t_denoise.elapsed().as_secs_f64() * 1000.0,
-            total_evals,
-            cached_steps,
-            cfg_skipped_steps,
-        })
+        Ok((total_evals, cached_steps, cfg_skipped_steps))
     }
 
     fn compute_mod_input_rel_diff(
@@ -745,6 +976,7 @@ impl<'a> DitModel<'a> {
         ws: &mut StepWorkspace,
         vel_out: &mut [f32],
         mut save_mod_in: Option<&mut Vec<f32>>,
+        mut tap_layer: Option<(usize, &mut Vec<f32>)>,
         #[cfg(haidass_coreml)] coreml: Option<&mut CoreMlDit>,
     ) -> Result<()> {
         let streams = if use_cfg { 2 } else { 1 };
@@ -1047,6 +1279,14 @@ impl<'a> DitModel<'a> {
                 .for_each(|(tok, xr)| {
                     gated_residual_add(xr, &o_out[tok * DIT_DIM..(tok + 1) * DIT_DIM], gate2);
                 });
+
+            // Optional 0.2.0 counting-head conditional-stream feature tap
+            if let Some((target_layer, ref mut tap_buf)) = tap_layer {
+                if layer_idx == target_layer {
+                    tap_buf.resize(cells * DIT_DIM, 0.0);
+                    tap_buf.copy_from_slice(&x_slice[..cells * DIT_DIM]);
+                }
+            }
         }
 
         // Final AdaLNContinuous (scale only) + proj_out
@@ -1119,6 +1359,19 @@ impl StepWorkspace {
             act_buf: ActQuantBuf::default(),
         }
     }
+}
+
+fn build_timestep_grid(steps: usize, timestep_shift: f32) -> Vec<f32> {
+    let mut grid = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let mut g = 1.0 - (i as f32) / (steps as f32);
+        if timestep_shift != 1.0 {
+            let s = timestep_shift;
+            g = s * g / (1.0 + (s - 1.0) * g);
+        }
+        grid.push(g);
+    }
+    grid
 }
 
 #[inline]

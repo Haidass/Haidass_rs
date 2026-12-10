@@ -2,6 +2,9 @@
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
+use haidass_image_rs::counting_head::{
+    candidate_seeds, parse_count_prompt, CountRanker, PREFIX_STEPS,
+};
 use haidass_image_rs::dit::{DitModel, SampleConfig, Sampler, DIT_IN_CH};
 #[cfg(haidass_coreml)]
 use haidass_image_rs::dit::CoreMlDit;
@@ -21,6 +24,14 @@ enum SamplerArg {
     Euler,
     Midpoint,
     Heun,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CountHeadArg {
+    /// Automatically rank 8 candidate prefixes when an exact COCO count prompt is detected
+    On,
+    /// Disable counting-head candidate ranking (single draw)
+    Off,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -89,6 +100,10 @@ struct Args {
     /// Force exact unquantized FP32 attention (automatically enabled for f32/bf16 bundles)
     #[arg(long, default_value_t = false)]
     fp32_attention: bool,
+
+    /// 0.2.0 counting-head 8-candidate prefix ranking (on = auto for exact COCO count prompts, off = single draw)
+    #[arg(long, value_enum, default_value_t = CountHeadArg::On)]
+    count_head: CountHeadArg,
 
     /// Output image resolution (square, must be multiple of 16; model trained at 512)
     #[arg(long, default_value_t = 512)]
@@ -311,19 +326,111 @@ fn main() -> Result<()> {
             println!("  Step {:2}/{} ({:.0} ms)", step, total, ms);
         }
     };
-    let sample_cpu = |latent: &mut [f32]| {
-        dit.sample(latent, &cond_ctx, cond_ids.len(), &uncond_ctx, uncond_ids.len(),
-                   &scfg, report_progress)
-    };
-    #[cfg(haidass_coreml)]
-    let stats = if let Some(backend) = &mut coreml {
-        dit.sample_coreml(&mut latent, &cond_ctx, cond_ids.len(), &uncond_ctx, uncond_ids.len(),
-                          &scfg, backend, report_progress)?
+
+    // Optional 0.2.0 counting-head 8-candidate prefix ranking
+    let count_target = if args.count_head == CountHeadArg::On
+        && !use_writing
+        && args.init_latent.is_none()
+        && scfg.steps > PREFIX_STEPS
+        && lat_h.is_multiple_of(4)
+        && lat_w.is_multiple_of(4)
+    {
+        parse_count_prompt(&processed_prompt)
     } else {
-        sample_cpu(&mut latent)
+        None
     };
-    #[cfg(not(haidass_coreml))]
-    let stats = sample_cpu(&mut latent);
+    let count_ranker = if count_target.is_some() {
+        CountRanker::load_opt(&main_file)?
+    } else {
+        None
+    };
+
+    let stats = if let (Some(target), Some(ranker)) = (count_target, count_ranker) {
+        let seeds = candidate_seeds(args.seed);
+        println!(
+            "Counting head triggered: target={} '{}' | ranking 8 candidate prefixes (step {}, layer {})...",
+            target.count, target.object, ranker.step, ranker.layer
+        );
+        #[cfg(haidass_coreml)]
+        let res = if let Some(backend) = &mut coreml {
+            dit.sample_with_count_head_coreml(
+                &mut latent,
+                &seeds,
+                &cond_ctx,
+                cond_ids.len(),
+                &uncond_ctx,
+                uncond_ids.len(),
+                &scfg,
+                &ranker,
+                target.count,
+                backend,
+                report_progress,
+            )?
+        } else {
+            dit.sample_with_count_head(
+                &mut latent,
+                &seeds,
+                &cond_ctx,
+                cond_ids.len(),
+                &uncond_ctx,
+                uncond_ids.len(),
+                &scfg,
+                &ranker,
+                target.count,
+                report_progress,
+            )
+        };
+        #[cfg(not(haidass_coreml))]
+        let res = dit.sample_with_count_head(
+            &mut latent,
+            &seeds,
+            &cond_ctx,
+            cond_ids.len(),
+            &uncond_ctx,
+            uncond_ids.len(),
+            &scfg,
+            &ranker,
+            target.count,
+            report_progress,
+        );
+        println!(
+            "Counting head selected candidate #{} (seed={}, log_prob={:.3})",
+            res.selected_index,
+            res.selected_seed,
+            res.scores[res.selected_index]
+        );
+        res.stats
+    } else {
+        let sample_cpu = |latent: &mut [f32]| {
+            dit.sample(
+                latent,
+                &cond_ctx,
+                cond_ids.len(),
+                &uncond_ctx,
+                uncond_ids.len(),
+                &scfg,
+                report_progress,
+            )
+        };
+        #[cfg(haidass_coreml)]
+        let stats = if let Some(backend) = &mut coreml {
+            dit.sample_coreml(
+                &mut latent,
+                &cond_ctx,
+                cond_ids.len(),
+                &uncond_ctx,
+                uncond_ids.len(),
+                &scfg,
+                backend,
+                report_progress,
+            )?
+        } else {
+            sample_cpu(&mut latent)
+        };
+        #[cfg(not(haidass_coreml))]
+        let stats = sample_cpu(&mut latent);
+        stats
+    };
     println!(
         "DiT done: prefill={:.1} ms | denoise={:.2} s | evals={} | cached={} | cfg_skipped={} | avg={:.0} ms/eval",
         stats.prefill_ms,
