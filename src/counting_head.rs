@@ -644,30 +644,122 @@ pub fn export_counting_head_npz(writer: &mut StreamingHimgWriter, npz_path: &Pat
     Ok(true)
 }
 
-fn parse_stored_zip(buf: &[u8]) -> Result<HashMap<String, Vec<u8>>> {
-    let mut out = HashMap::new();
-    let mut pos = 0usize;
-    while pos + 30 <= buf.len() {
-        let sig = u32::from_le_bytes(buf[pos..pos + 4].try_into()?);
-        if sig != 0x0403_4b50 {
+fn parse_zip64_extra(extra: &[u8], need_uncomp: bool, need_comp: bool, need_off: bool) -> (Option<usize>, Option<usize>, Option<usize>) {
+    let mut p = 0usize;
+    while p + 4 <= extra.len() {
+        let tag = u16::from_le_bytes([extra[p], extra[p + 1]]);
+        let len = u16::from_le_bytes([extra[p + 2], extra[p + 3]]) as usize;
+        p += 4;
+        if p + len > extra.len() {
             break;
         }
-        let method = u16::from_le_bytes(buf[pos + 8..pos + 10].try_into()?);
-        let comp_size = u32::from_le_bytes(buf[pos + 18..pos + 22].try_into()?) as usize;
-        let name_len = u16::from_le_bytes(buf[pos + 26..pos + 28].try_into()?) as usize;
-        let extra_len = u16::from_le_bytes(buf[pos + 28..pos + 30].try_into()?) as usize;
-        let name_start = pos + 30;
-        let data_start = name_start + name_len + extra_len;
+        if tag == 0x0001 {
+            let mut q = p;
+            let mut uncomp = None;
+            let mut comp = None;
+            let mut off = None;
+            if need_uncomp && q + 8 <= p + len {
+                uncomp = Some(u64::from_le_bytes(extra[q..q + 8].try_into().unwrap()) as usize);
+                q += 8;
+            }
+            if need_comp && q + 8 <= p + len {
+                comp = Some(u64::from_le_bytes(extra[q..q + 8].try_into().unwrap()) as usize);
+                q += 8;
+            }
+            if need_off && q + 8 <= p + len {
+                off = Some(u64::from_le_bytes(extra[q..q + 8].try_into().unwrap()) as usize);
+            }
+            return (uncomp, comp, off);
+        }
+        p += len;
+    }
+    (None, None, None)
+}
+
+fn parse_stored_zip(buf: &[u8]) -> Result<HashMap<String, Vec<u8>>> {
+    // Locate End of Central Directory (EOCD: 0x06054b50) from the tail
+    let min_eocd = buf.len().saturating_sub(22 + 65535);
+    let mut eocd_pos = None;
+    for pos in (min_eocd..=buf.len().saturating_sub(22)).rev() {
+        if buf[pos..pos + 4] == [0x50, 0x4b, 0x05, 0x06] {
+            eocd_pos = Some(pos);
+            break;
+        }
+    }
+    let eocd = eocd_pos.ok_or_else(|| anyhow::anyhow!("Missing ZIP EOCD in head.npz"))?;
+    let mut cd_size = u32::from_le_bytes(buf[eocd + 12..eocd + 16].try_into()?) as usize;
+    let mut cd_offset = u32::from_le_bytes(buf[eocd + 16..eocd + 20].try_into()?) as usize;
+
+    // Handle ZIP64 EOCD locator (0x07064b50) if present immediately before EOCD
+    if eocd >= 20 && buf[eocd - 20..eocd - 16] == [0x50, 0x4b, 0x06, 0x07] {
+        let z64_off = u64::from_le_bytes(buf[eocd - 12..eocd - 4].try_into()?) as usize;
+        if z64_off + 56 <= buf.len() && buf[z64_off..z64_off + 4] == [0x50, 0x4b, 0x06, 0x06] {
+            cd_size = u64::from_le_bytes(buf[z64_off + 40..z64_off + 48].try_into()?) as usize;
+            cd_offset = u64::from_le_bytes(buf[z64_off + 48..z64_off + 56].try_into()?) as usize;
+        }
+    }
+
+    if cd_offset + cd_size > buf.len() {
+        bail!("Truncated ZIP central directory in head.npz");
+    }
+
+    let mut out = HashMap::new();
+    let mut pos = cd_offset;
+    let cd_end = cd_offset + cd_size;
+    while pos + 46 <= cd_end {
+        let sig = u32::from_le_bytes(buf[pos..pos + 4].try_into()?);
+        if sig != 0x0201_4b50 {
+            break;
+        }
+        let method = u16::from_le_bytes(buf[pos + 10..pos + 12].try_into()?);
+        let raw_comp = u32::from_le_bytes(buf[pos + 20..pos + 24].try_into()?);
+        let raw_uncomp = u32::from_le_bytes(buf[pos + 24..pos + 28].try_into()?);
+        let name_len = u16::from_le_bytes(buf[pos + 28..pos + 30].try_into()?) as usize;
+        let extra_len = u16::from_le_bytes(buf[pos + 30..pos + 32].try_into()?) as usize;
+        let comment_len = u16::from_le_bytes(buf[pos + 32..pos + 34].try_into()?) as usize;
+        let raw_lh_off = u32::from_le_bytes(buf[pos + 42..pos + 46].try_into()?);
+
+        let name_start = pos + 46;
+        let extra_start = name_start + name_len;
+        let next_pos = extra_start + extra_len + comment_len;
+        if next_pos > cd_end {
+            bail!("Truncated central directory entry in head.npz");
+        }
+        let name = String::from_utf8_lossy(&buf[name_start..extra_start]).into_owned();
+        let extra = &buf[extra_start..extra_start + extra_len];
+
+        let (_, z64_comp, z64_off) = parse_zip64_extra(
+            extra,
+            raw_uncomp == u32::MAX,
+            raw_comp == u32::MAX,
+            raw_lh_off == u32::MAX,
+        );
+        let comp_size = if raw_comp == u32::MAX {
+            z64_comp.ok_or_else(|| anyhow::anyhow!("Missing ZIP64 comp_size for {name}"))?
+        } else {
+            raw_comp as usize
+        };
+        let lh_off = if raw_lh_off == u32::MAX {
+            z64_off.ok_or_else(|| anyhow::anyhow!("Missing ZIP64 offset for {name}"))?
+        } else {
+            raw_lh_off as usize
+        };
+
+        if method != 0 {
+            bail!("head.npz entry {name} uses compression method {method}, expected stored (0)");
+        }
+        if lh_off + 30 > buf.len() || buf[lh_off..lh_off + 4] != [0x50, 0x4b, 0x03, 0x04] {
+            bail!("Invalid local header for {name} in head.npz");
+        }
+        let lh_name_len = u16::from_le_bytes(buf[lh_off + 26..lh_off + 28].try_into()?) as usize;
+        let lh_extra_len = u16::from_le_bytes(buf[lh_off + 28..lh_off + 30].try_into()?) as usize;
+        let data_start = lh_off + 30 + lh_name_len + lh_extra_len;
         let data_end = data_start + comp_size;
         if data_end > buf.len() {
-            bail!("Truncated ZIP entry in head.npz");
+            bail!("Truncated ZIP entry {name} in head.npz");
         }
-        if method != 0 {
-            bail!("head.npz entry uses compression method {method}, expected stored (0)");
-        }
-        let name = String::from_utf8_lossy(&buf[name_start..name_start + name_len]).into_owned();
         out.insert(name, buf[data_start..data_end].to_vec());
-        pos = data_end;
+        pos = next_pos;
     }
     Ok(out)
 }
