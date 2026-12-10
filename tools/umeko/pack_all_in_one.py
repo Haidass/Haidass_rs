@@ -98,21 +98,8 @@ def pack_provider(args, temporary):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest.update(version="0.2.0", entrypoint="scripts/coreml_provider.py:create_provider",
                     description="Offline image generation. Core ML on macOS 15+ Apple Silicon at 512 × 512. CPU on Windows, Linux and other supported size settings.",
-                    **{"提示词说明": "此模型仅支持英文提示词"})
+                    imagePromptInstructions="此模型仅支持英文提示词")
     write_json(manifest_path, manifest)
-    config_path = folder / "config.json"
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    config["提示词说明"] = "此模型仅支持英文提示词"
-    write_json(config_path, config)
-    schema_path = folder / "config.schema.json"
-    schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    schema.setdefault("properties", {})["提示词说明"] = {
-        "type": "string",
-        "title": "提示词说明",
-        "description": "给模型阅读的当前供应商提示词模板 / Prompt guide for the chat model",
-        "default": "此模型仅支持英文提示词",
-    }
-    write_json(schema_path, schema)
     with (folder / "PROVIDER.md").open("a", encoding="utf-8") as out:
         out.write("\n## 0.2.0 Core ML on macOS\n\n"
                   "At 512 × 512 on macOS 15 or newer, the Provider prepares Core ML stages "
