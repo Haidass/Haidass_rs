@@ -1,0 +1,45 @@
+name: Check downloaded embedding bundles
+'on':
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+        type: string
+        description: Standalone embedding release tag to check (draft or published)
+# GitHub only exposes unpublished drafts to collaborators with push access.
+# The token is passed only to the download step.
+permissions:
+  contents: write
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, binary: haidass-embed-linux-x86_64, models: 'bge qwen06 youtu qwen4'}
+          - {os: macos-26, binary: haidass-embed-macos-arm64, models: bge}
+          - {os: windows-2022, binary: haidass-embed-windows-x86_64.exe, models: bge}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with: {python-version: '3.12'}
+      - name: Download platform engine and bundles
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -eu
+          [[ "$TAG" =~ ^embedding-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mkdir downloaded
+          gh release download "$TAG" -D downloaded -p engines.sha256 -p '${{ matrix.binary }}'
+          for key in ${{ matrix.models }}; do
+            gh release download "$TAG" -D downloaded -p "$key*"
+          done
+      - name: Verify parts, ZIP, licenses, model, tokenizer and server lifecycle
+        shell: bash
+        working-directory: downloaded
+        run: python ../tools/embeddings/verify.py ${{ matrix.binary }} ${{ matrix.models }}

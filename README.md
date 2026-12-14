@@ -11,7 +11,7 @@ Local Rust inference engines for image synthesis, text-to-speech, speech recogni
 | [Image synthesis](#image-synthesis) | `haidass-infer`, `haidass-convert` | `.himg` bundles |
 | [Speech synthesis](#speech-synthesis) | `umeko-local`, `haidass-qwen3-tts` | GPT-SoVITS `.gsvpack` / Qwen3-TTS GGUF + `.qvoice` |
 | [Speech recognition](#speech-recognition) | `haidass-asr` | X-ASR INT8 model files |
-| [Text embeddings](#text-embeddings) | `haidass-embed` | Qwen3-Embedding-4B BF16 Safetensors or INT8 `.himg` |
+| [Text embeddings](#text-embeddings) | `haidass-embed` | Qwen3-Embedding 0.6B / 4B, BGE-small-zh-v1.5 and Youtu-Embedding-2B (native, INT8, INT4) |
 | [Machine translation](#machine-translation) | `haidass-mt` | Hy-MT3-1.8B (or Hy-MT2/HY-MT1.5 1.8B) BF16 / INT8 / INT4 `.himg` |
 | [PDF layout & translation](#pdf-layout--translation) | `haidass-pdf-translate` | `doclayout_yolo_docstructbench_imgsz1024.onnx` |
 | [Quick OCR](#quick-ocr) | `haidass-quick-ocr` | PP-OCRv6 Small and angle classifier, optionally embedded |
@@ -93,6 +93,12 @@ FLORES-200 `devtest` benchmark (`tools/eval_flores_mt.py`, 32-sample CPU greedy,
 | ZH → EN | INT4 (Q4K128) | 1.28 GB | 22.82 | 55.13 | 118.8 tok/s |
 
 ## Text embeddings
+
+[Standalone downloads](https://github.com/Haidass/Haidass_rs/releases/tag/embedding-v1.0.1) · [Local setup, supported models and precision evaluation](docs/local-embeddings.md)
+
+The standalone engine supports Qwen3-Embedding-0.6B and 4B, BGE-small-zh-v1.5 and Youtu-Embedding-2B. Use `serve` to keep a checkpoint loaded behind a loopback OpenAI-compatible endpoint. The existing Umeko Provider and the following examples use Qwen3-Embedding-4B.
+
+### 4B compatibility
 
 `haidass-embed` runs [Qwen3-Embedding-4B](https://huggingface.co/Qwen/Qwen3-Embedding-4B) locally. It pools the last token and L2-normalizes the result. The default vector has 2560 dimensions. The `dimensions` option selects a Matryoshka prefix from 32 to 2560 dimensions and normalizes that prefix. Text is tokenized with the official tokenizer and its special-token template. Format retrieval queries as instructed on the model card when your retrieval task calls for it.
 
