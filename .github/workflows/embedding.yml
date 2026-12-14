@@ -1,0 +1,76 @@
+name: Standalone embedding release
+'on':
+  push:
+    tags: ['embedding-v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, name: linux-x86_64, ext: ''}
+          - {os: macos-15, name: macos-arm64, ext: ''}
+          - {os: windows-2022, name: windows-x86_64, ext: '.exe'}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - run: cargo +1.100.0 test --locked --lib --bin haidass-embed
+      - run: cargo +1.100.0 build --locked --release --bin haidass-embed
+      - shell: bash
+        run: |
+          set -eu
+          name="haidass-embed-${{ matrix.name }}${{ matrix.ext }}"
+          cp "target/release/haidass-embed${{ matrix.ext }}" "$name"
+          "./$name" serve --help
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: embed-${{ matrix.name }}
+          path: haidass-embed-*
+          if-no-files-found: error
+          retention-days: 3
+
+  draft:
+    needs: build
+    permissions: {contents: write}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: {pattern: embed-*, path: dist, merge-multiple: true}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          cd dist
+          sha256sum haidass-embed-* > engines.sha256
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --latest=false --title "Haidass local embeddings $GITHUB_REF_NAME" --notes "Standalone Rust engines and embedding weights. Check manifests before installation." ./*
+
+  weights:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [bge, qwen06, youtu, qwen4]
+    permissions: {contents: write}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: {name: embed-linux-x86_64}
+      - name: Verify upstream, evaluate native, INT8 and INT4, then package
+        run: |
+          chmod +x haidass-embed-linux-x86_64
+          python3 tools/embeddings/package.py ${{ matrix.model }} ./haidass-embed-linux-x86_64
+      - name: Stage only in an unpublished release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
+          gh release upload "$GITHUB_REF_NAME" output/*

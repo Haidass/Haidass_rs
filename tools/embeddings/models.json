@@ -1,0 +1,34 @@
+{
+  "bge": {
+    "repo": "BAAI/bge-small-zh-v1.5",
+    "revision": "7999e1d3359715c523056ef9478215996d62a620",
+    "license": "BGE-MIT.txt",
+    "files": {
+      "config.json": "3853a7979202c348751b753e36f579c41d8da7d36af617d3d907e1fc9b441f2a",
+      "model.safetensors": "354763b9b1357bc9c44f62c6be2276321081ed2567773608c0d0785b61d5a026",
+      "tokenizer.json": "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26"
+    }
+  },
+  "qwen06": {
+    "repo": "Qwen/Qwen3-Embedding-0.6B",
+    "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+    "license": "Apache-2.0.txt",
+    "files": {
+      "config.json": "b5bf1f51fc45be473a54718cef92448d90a1be001bf9b9a44b8c7f10a19feaa9",
+      "model.safetensors": "0437e45c94563b09e13cb7a64478fc406947a93cb34a7e05870fc8dcd48e23fd",
+      "tokenizer.json": "def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a"
+    }
+  },
+  "youtu": {
+    "repo": "tencent/Youtu-Embedding",
+    "revision": "f4cbf4cc2943de50352aae5f2aef95cba6e6fde8",
+    "license": "Youtu-Embedding.txt",
+    "files": {
+      "config.json": "a457445765a6db87700679d2c6d7d2fd930ec2c28c86ff1bf62822e1b04d4ff0",
+      "model-00001-of-00002.safetensors": "c48645ac2b151ba2a348b0815aed69fddb5e86eaad5196d1df3f0b091f917e42",
+      "model-00002-of-00002.safetensors": "cdac20206cde8430e8191321a1904ebad23cdb2eacb24341ba20e9895704132b",
+      "model.safetensors.index.json": "5b2dca60141f2d7b86285aceb6db3ef8d7074841f230525961c31af42d694433",
+      "tokenizer.json": "6b9e4e7fb171f92fd137b777cc2714bf87d11576700a1dcd7a399e7bbe39537b"
+    }
+  }
+}

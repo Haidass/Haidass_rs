@@ -25,15 +25,19 @@ pub(crate) struct Qwen3Geometry {
     pub query_heads: usize,
     pub kv_heads: usize,
     pub head_dim: usize,
+    pub eps: f32,
+    pub theta: f32,
 }
 
-const IMAGE_GEOMETRY: Qwen3Geometry = Qwen3Geometry {
+pub(crate) const IMAGE_GEOMETRY: Qwen3Geometry = Qwen3Geometry {
     layers: QWEN3_LAYERS,
     hidden: QWEN3_HIDDEN,
     intermediate: QWEN3_INTER,
     query_heads: QWEN3_Q_HEADS,
     kv_heads: QWEN3_KV_HEADS,
     head_dim: QWEN3_HEAD_DIM,
+    eps: QWEN3_RMS_EPS,
+    theta: QWEN3_ROPE_THETA,
 };
 
 pub(crate) enum Projection<'a, const N: usize> {
@@ -211,7 +215,7 @@ impl<'a> Qwen3Encoder<'a> {
         let half = head_dim / 2;
         let mut inv_freq = vec![0.0f32; half];
         for i in 0..half {
-            inv_freq[i] = 1.0 / QWEN3_ROPE_THETA.powf((2 * i) as f32 / (head_dim as f32));
+            inv_freq[i] = 1.0 / self.geometry.theta.powf((2 * i) as f32 / (head_dim as f32));
         }
         let mut cos_tab = vec![0.0f32; seq_len * half];
         let mut sin_tab = vec![0.0f32; seq_len * half];
@@ -247,7 +251,7 @@ impl<'a> Qwen3Encoder<'a> {
                 let s = &x[t * hidden..(t + 1) * hidden];
                 let d = &mut h_norm[t * hidden..(t + 1) * hidden];
                 d.copy_from_slice(s);
-                rms_norm_inplace(d, &layer.input_ln, QWEN3_RMS_EPS);
+                rms_norm_inplace(d, &layer.input_ln, self.geometry.eps);
             }
 
             // 2. QKV projection
@@ -265,7 +269,7 @@ impl<'a> Qwen3Encoder<'a> {
                     let dst =
                         &mut q_buf[(h * seq_len + t) * head_dim..(h * seq_len + t + 1) * head_dim];
                     dst.copy_from_slice(&row[h * head_dim..(h + 1) * head_dim]);
-                    rms_norm_inplace(dst, &layer.q_norm, QWEN3_RMS_EPS);
+                    rms_norm_inplace(dst, &layer.q_norm, self.geometry.eps);
                     apply_rope_half_split(dst, cos, sin);
                 }
                 for h in 0..kv_heads {
@@ -274,7 +278,7 @@ impl<'a> Qwen3Encoder<'a> {
                     let k_dst =
                         &mut k_buf[(h * seq_len + t) * head_dim..(h * seq_len + t + 1) * head_dim];
                     k_dst.copy_from_slice(&row[k_off..k_off + head_dim]);
-                    rms_norm_inplace(k_dst, &layer.k_norm, QWEN3_RMS_EPS);
+                    rms_norm_inplace(k_dst, &layer.k_norm, self.geometry.eps);
                     apply_rope_half_split(k_dst, cos, sin);
 
                     let v_dst =
@@ -341,7 +345,7 @@ impl<'a> Qwen3Encoder<'a> {
                 let s = &x[t * hidden..(t + 1) * hidden];
                 let d = &mut h_norm[t * hidden..(t + 1) * hidden];
                 d.copy_from_slice(s);
-                rms_norm_inplace(d, &layer.post_ln, QWEN3_RMS_EPS);
+                rms_norm_inplace(d, &layer.post_ln, self.geometry.eps);
             }
             layer
                 .gate_up
@@ -369,7 +373,7 @@ impl<'a> Qwen3Encoder<'a> {
         // Final RMSNorm
         for t in 0..seq_len {
             let row = &mut x[t * hidden..(t + 1) * hidden];
-            rms_norm_inplace(row, &self.final_norm, QWEN3_RMS_EPS);
+            rms_norm_inplace(row, &self.final_norm, self.geometry.eps);
         }
 
         Ok(x)

@@ -17,3 +17,12 @@ of the Haidass Instruct project's routing and spelling code.
 Rust dependencies retain their respective upstream terms.
 This notice does not grant an Apache license to the whole engine,
 nor does it license model weights.
+
+### Standalone embedding bundles
+
+These are separate optional downloads. Each contains its original model license,
+the upstream revision and a conversion notice. BAAI BGE-small-zh-v1.5 is MIT
+(`licenses/BGE-MIT.txt`). Qwen3-Embedding-0.6B and 4B are Apache-2.0
+(`licenses/Apache-2.0.txt`). Tencent Youtu-Embedding is subject to the
+[upstream license](https://huggingface.co/tencent/Youtu-Embedding/blob/main/LICENSE)
+(`licenses/Youtu-Embedding.txt`). Tencent states it is not intended for use within the EU.
