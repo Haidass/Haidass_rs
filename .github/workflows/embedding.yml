@@ -10,8 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, name: linux-x86_64, ext: ''}
-          - {os: macos-15, name: macos-arm64, ext: ''}
+          - {os: macos-26, name: macos-arm64, ext: ''}
           - {os: windows-2022, name: windows-x86_64, ext: '.exe'}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -34,8 +33,34 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - run: cargo +1.100.0 test --locked --lib --bin haidass-embed
+      - run: cargo +1.100.0 build --locked --release --bin haidass-embed
+      - run: |
+          cp target/release/haidass-embed haidass-embed-linux-x86_64
+          ./haidass-embed-linux-x86_64 serve --help
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: {name: embed-linux-x86_64, path: haidass-embed-linux-x86_64, retention-days: 3}
+
   draft:
-    needs: build
+    needs: linux
+    permissions: {contents: write}
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --latest=false --title "Haidass local embeddings $GITHUB_REF_NAME" --notes "Standalone Rust engines and embedding weights. Check manifests before installation."
+
+  engines:
+    needs: [build, draft]
     permissions: {contents: write}
     runs-on: ubuntu-24.04
     steps:
@@ -47,8 +72,9 @@ jobs:
         run: |
           set -eu
           cd dist
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
           sha256sum haidass-embed-* > engines.sha256
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --latest=false --title "Haidass local embeddings $GITHUB_REF_NAME" --notes "Standalone Rust engines and embedding weights. Check manifests before installation." ./*
+          gh release upload "$GITHUB_REF_NAME" ./*
 
   weights:
     needs: draft

@@ -7,6 +7,7 @@ import sys
 from zipfile import ZipFile
 
 from benchmark import compare
+from smoke import smoke
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -59,6 +60,7 @@ def build(key, engine):
         chosen = "int8"
     print(f"Selected {chosen} for {key}", flush=True)
     path = paths[chosen]
+    smoke(engine, source, chosen, path, report[chosen]["dimensions"])
     base = f"{key}-{chosen}.zip"
     files = {"model.himg": path, "tokenizer.json": source / "tokenizer.json",
              "LICENSE": ROOT / "licenses" / spec["license"]}
