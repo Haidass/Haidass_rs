@@ -37,7 +37,7 @@ jobs:
             archive: tar.gz
             rustflags: '-C target-cpu=x86-64'
             features: ''
-          - runner: macos-15
+          - runner: macos-26
             target: aarch64-apple-darwin
             provider_platform: macos-arm64
             extension: ''
@@ -112,7 +112,7 @@ jobs:
           Copy-Item -LiteralPath 'README.md', 'THIRD_PARTY_NOTICES.md' -Destination "staging/$stem"
           New-Item -ItemType Directory -Path "staging/$stem/licenses", "staging/$stem/docs" | Out-Null
           Copy-Item -LiteralPath 'licenses/Apache-2.0.txt' -Destination "staging/$stem/licenses"
-          Copy-Item -LiteralPath 'docs/model-weights.md' -Destination "staging/$stem/docs"
+          Copy-Item -LiteralPath 'docs/model-weights.md', 'docs/local-embeddings.md' -Destination "staging/$stem/docs"
           Copy-Item -LiteralPath 'docs/images' -Destination "staging/$stem/docs" -Recurse
           Copy-Item -LiteralPath 'docs/coreml.md' -Destination "staging/$stem/docs"
           if ($env:ENGINE_FEATURES -eq 'coreml') {
@@ -279,7 +279,7 @@ jobs:
 
           Engine archives include:
           - \`haidass-infer\` / \`haidass-convert\` (Image synthesis)
-          - \`haidass-embed\` (Qwen3-Embedding-4B BF16 & INT8) + platform Umeko Provider ZIPs (\`haidass-qwen3-embedding-*.zip\`)
+          - \`haidass-embed\` (Qwen3-Embedding-0.6B and 4B, BGE-small-zh-v1.5, Youtu-Embedding-2B) + Qwen3-Embedding-4B Umeko Provider ZIPs (\`haidass-qwen3-embedding-*.zip\`)
           - \`haidass-mt\` (Hy-MT3-1.8B / Hy-MT2-1.8B / HY-MT1.5-1.8B BF16, INT8 Q8K128, INT4 Q4K128, batched KV-cache decoding) + platform Umeko LLM Provider ZIPs (\`haidass-hy-mt3-*.zip\`) + bulk translation Skill (\`haidass-mt-batch-skill.zip\`) + pre-quantized Hy-MT3-1.8B weights (\`hy-mt3-1.8b-int4.himg\`, \`hy-mt3-1.8b-int8.himg.part-*\`, \`hy-mt3-1.8b-tokenizer.json\`)
 
           When a \`haidass-hy-mt3\` Provider model is invoked before weights are present locally, it returns a \`MODEL_NOT_READY\` prompt with the exact download URLs from this release and target directory path.
