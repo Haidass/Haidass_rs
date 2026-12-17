@@ -6,6 +6,8 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, ensure};
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig, OnlineStream};
 
+use crate::align::RawTimedToken;
+
 pub const MODEL_SAMPLE_RATE: u32 = 16_000;
 const MIN_SAMPLE_RATE: u32 = 8_000;
 const MAX_SAMPLE_RATE: u32 = 48_000;
@@ -93,6 +95,8 @@ pub struct Utterance<'a> {
     samples: usize,
     committed: String,
     draft: String,
+    committed_tokens: Vec<RawTimedToken>,
+    draft_tokens: Vec<RawTimedToken>,
 }
 
 impl<'a> Utterance<'a> {
@@ -105,6 +109,8 @@ impl<'a> Utterance<'a> {
             samples: 0,
             committed: String::new(),
             draft: String::new(),
+            committed_tokens: Vec::new(),
+            draft_tokens: Vec::new(),
         })
     }
 
@@ -149,7 +155,11 @@ impl<'a> Utterance<'a> {
         }
     }
 
-    pub fn finish(mut self) -> Result<String> {
+    pub fn finish(self) -> Result<String> {
+        Ok(self.finish_with_tokens()?.0)
+    }
+
+    pub fn finish_with_tokens(mut self) -> Result<(String, Vec<RawTimedToken>)> {
         if self.samples != 0 {
             // Supply the final encoder chunk and feature lookahead even if the
             // caller stops immediately after the last spoken sound.
@@ -164,7 +174,7 @@ impl<'a> Utterance<'a> {
             }
             self.commit_draft();
         }
-        Ok(self.committed)
+        Ok((self.committed, self.committed_tokens))
     }
 
     fn update_draft(&mut self) -> Result<bool> {
@@ -173,6 +183,16 @@ impl<'a> Utterance<'a> {
             .get_result(&self.stream)
             .context("ASR returned an unreadable result")?;
         let text = result.text.trim();
+        let seg_start = f64::from(result.start_time.unwrap_or(0.0));
+        self.draft_tokens.clear();
+        if let Some(timestamps) = result.timestamps {
+            for (token, ts) in result.tokens.into_iter().zip(timestamps.into_iter()) {
+                self.draft_tokens.push(RawTimedToken {
+                    token,
+                    timestamp: seg_start + f64::from(ts),
+                });
+            }
+        }
         if text == self.draft {
             return Ok(false);
         }
@@ -184,6 +204,7 @@ impl<'a> Utterance<'a> {
     fn commit_draft(&mut self) {
         append_segment(&mut self.committed, &self.draft);
         self.draft.clear();
+        self.committed_tokens.append(&mut self.draft_tokens);
     }
 }
 

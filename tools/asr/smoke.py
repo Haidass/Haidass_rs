@@ -122,10 +122,53 @@ def main():
         result = json.loads(subprocess.check_output(
             [*engine, "transcribe", str(wav), "--json"], encoding="utf-8", timeout=60,
         ))
+        require(
+            set(result.keys()) == {"text", "audio_seconds", "load_ms", "recognition_ms", "rtf"},
+            f"default --json keys changed (breaks backward compat): {sorted(result.keys())}",
+        )
         text = result["text"]
         require("昨天" in text and "monday" in text.lower(), f"missing Chinese or English: {text!r}")
         require("星期三" in text, f"the audio tail was cut off: {text!r}")
         require(result["rtf"] > 0, "invalid file timings")
+
+        # Verify opt-in --timestamps and --srt output
+        srt_path = root / "out.srt"
+        timed = json.loads(subprocess.check_output(
+            [*engine, "transcribe", str(wav), "--json", "--timestamps", "--srt", str(srt_path)],
+            encoding="utf-8",
+            timeout=60,
+        ))
+        require(timed["text"] == text, "timed text diverged from default text")
+        require(len(timed.get("tokens", [])) >= 4, f"expected token timestamps: {timed.get('tokens')}")
+        require(len(timed.get("segments", [])) >= 1, f"expected segments: {timed.get('segments')}")
+        require(all(t["start"] <= t["end"] for t in timed["tokens"]), "non-monotonic token times")
+        srt_text = srt_path.read_text(encoding="utf-8")
+        require("-->" in srt_text and "昨天" in srt_text, f"invalid SRT output: {srt_text!r}")
+
+        # Verify opt-in --align-text and --srt-level word
+        word_srt = root / "word.srt"
+        aligned = json.loads(subprocess.check_output(
+            [
+                *engine,
+                "transcribe",
+                str(wav),
+                "--json",
+                "--align-text",
+                text,
+                "--srt",
+                str(word_srt),
+                "--srt-level",
+                "word",
+                "--time-offset-ms",
+                "-40",
+            ],
+            encoding="utf-8",
+            timeout=60,
+        ))
+        require(aligned.get("aligned_text") == text, "aligned_text mismatch")
+        require(len(aligned.get("tokens", [])) >= 4, "aligned tokens missing")
+        require("-->" in word_srt.read_text(encoding="utf-8"), "invalid word-level SRT")
+
         hotwords = root / "热词 hotwords.txt"
         hotwords.write_text("▁昨 ▁天\n", encoding="utf-8")
         biased = subprocess.check_output(

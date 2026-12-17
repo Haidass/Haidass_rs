@@ -28,6 +28,32 @@ The default is two CPU inference threads. The JSON result includes
 audio duration), and `text`. The recognition timing includes WAV I/O and
 resampling. A silent file returns empty text.
 
+#### Timestamps, SRT subtitles, and reference-text alignment (opt-in)
+
+All timestamp and alignment options are **opt-in** on `transcribe` and leave
+default plain-text, `--json`, and `serve` outputs unchanged:
+
+```sh
+# Export sentence-level SRT and include `tokens` + `segments` in JSON
+./haidass-asr --model-dir ./x-asr-zh-en-480ms-punct-int8 transcribe recording.wav \
+  --json --timestamps --srt recording.srt
+
+# Align an exact reference script (e.g. TTS input text) to word/char-level SRT
+./haidass-asr --model-dir ./x-asr-zh-en-480ms-punct-int8 transcribe tts.wav \
+  --align-text-file script.txt --srt tts.srt --srt-level word --time-offset-ms -80
+```
+
+- `--timestamps`: adds word/character-level `tokens` (`{text, start, end}`) and
+  sentence/phrase `segments` to `--json` (or prints `[start --> end] text` lines
+  when `--json` and `--srt` are not used).
+- `--srt <PATH>`: writes UTF-8 SubRip (`.srt`) subtitles (pass `-` for stdout).
+- `--srt-level <sentence|word>`: subtitle cue granularity (default `sentence`).
+- `--align-text <TEXT>` / `--align-text-file <FILE>`: aligns an exact reference
+  transcript onto ASR token timestamps via edit-distance alignment, preserving
+  100% of the reference text and punctuation.
+- `--time-offset-ms <MS>`: optional millisecond shift (e.g. `-80`) applied to
+  all timestamps, clamped to `[0, audio_seconds]`.
+
 The optional `--hotwords-file` takes UTF-8 with one space-separated sequence of
 tokens from `tokens.txt` per line. Each sequence begins with a word-start piece
 such as `▁昨`. For example, `▁昨 ▁天` biases recognition toward 昨天. The included
