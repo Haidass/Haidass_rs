@@ -516,29 +516,33 @@ impl Codec12Hz {
     /// Decode `[T, 16]` codes into 24 kHz mono PCM samples in `[-1, 1]`.
     /// Uses chunked decoding with left context for bounded memory on long sequences.
     pub fn decode_codes(&self, codes_tk: &[[i32; 16]]) -> Vec<f32> {
-        let t_total = codes_tk.len();
-        if t_total == 0 {
-            return Vec::new();
-        }
-        let chunk_frames = 250usize; // 20 seconds per chunk
-        let left_ctx = 2 * self.tfm_sliding_window; // 144 frames
-        if t_total <= chunk_frames {
-            return self.decode_slice(codes_tk);
-        }
-        let mut audio = Vec::with_capacity(t_total * CODEC_HOP_LENGTH);
-        let mut pos = 0usize;
-        while pos < t_total {
-            let end = (pos + chunk_frames).min(t_total);
-            let ctx_start = pos.saturating_sub(left_ctx);
-            let pad_frames = pos - ctx_start;
-            let chunk_audio = self.decode_slice(&codes_tk[ctx_start..end]);
-            audio.extend_from_slice(&chunk_audio[pad_frames * CODEC_HOP_LENGTH..]);
-            pos = end;
-        }
-        audio
+        self.decode_chunks(codes_tk, |codes| Ok(self.decode_slice(codes)))
+            .expect("infallible CPU decoder")
     }
 
-    fn decode_slice(&self, codes_tk: &[[i32; 16]]) -> Vec<f32> {
+    fn decode_chunks(
+        &self,
+        codes_tk: &[[i32; 16]],
+        mut decode: impl FnMut(&[[i32; 16]]) -> Result<Vec<f32>>,
+    ) -> Result<Vec<f32>> {
+        let chunk_frames = 250usize; // 20 seconds per chunk
+        if codes_tk.is_empty() {
+            return Ok(Vec::new());
+        }
+        if codes_tk.len() <= chunk_frames {
+            return decode(codes_tk);
+        }
+        let mut audio = Vec::with_capacity(codes_tk.len() * CODEC_HOP_LENGTH);
+        for pos in (0..codes_tk.len()).step_by(chunk_frames) {
+            let end = (pos + chunk_frames).min(codes_tk.len());
+            let start = pos.saturating_sub(2 * self.tfm_sliding_window);
+            let chunk = decode(&codes_tk[start..end])?;
+            audio.extend_from_slice(&chunk[(pos - start) * CODEC_HOP_LENGTH..]);
+        }
+        Ok(audio)
+    }
+
+    fn decode_rvq(&self, codes_tk: &[[i32; 16]]) -> Vec<f32> {
         let t_len = codes_tk.len();
         // 1. RVQ decode -> [vq_hidden=512, T] channel-major
         let mut q_ct = vec![0.0f32; self.vq_hidden * t_len];
@@ -568,6 +572,12 @@ impl Codec12Hz {
             }
         }
 
+        q_ct
+    }
+
+    fn decode_slice(&self, codes_tk: &[[i32; 16]]) -> Vec<f32> {
+        let t_len = codes_tk.len();
+        let q_ct = self.decode_rvq(codes_tk);
         // 2. pre_conv: causal k=3, 512 -> 1024
         let (x_ct, t1) = causal_conv1d_ct(
             &q_ct,
@@ -1129,4 +1139,134 @@ fn linear_f32_batch(w: &[f32], in_d: usize, out_d: usize, x: &[f32], _t_len: usi
             yt[o] = dot_f32(&w[o * in_d..(o + 1) * in_d], xt);
         }
     });
+}
+
+#[cfg(haidass_mlx)]
+pub struct MlxDecoder<'a> {
+    codec: &'a Codec12Hz,
+    model: crate::mlx::Model,
+}
+
+#[cfg(haidass_mlx)]
+impl Codec12Hz {
+    pub fn mlx(&self) -> Result<MlxDecoder<'_>> {
+        let mut m = crate::mlx::Model::new(
+            self.tfm_hd,
+            self.tfm_rope_theta,
+            self.tfm_eps,
+            self.tfm_sliding_window,
+        )?;
+        m.put(
+            "pre",
+            &self.pre_conv_w,
+            &[self.pre_conv_oc, self.pre_conv_ic, self.pre_conv_k],
+        )?;
+        m.vector("pre.bias", &self.pre_conv_b)?;
+        let h = self.tfm_hidden;
+        m.put("in", &self.tfm_in_w, &[h, self.tfm_latent])?;
+        m.vector("in.bias", &self.tfm_in_b)?;
+        for (i, layer) in self.tfm_layers.iter().enumerate() {
+            for (key, v) in [
+                ("norm", &layer.attn_norm),
+                ("attn_scale", &layer.attn_scale),
+                ("ffn_norm", &layer.ffn_norm),
+                ("ffn_scale", &layer.ffn_scale),
+            ] {
+                m.vector(&format!("{i}.{key}"), v)?;
+            }
+            for (key, v, cols) in [
+                ("q", &layer.q_w, h),
+                ("k", &layer.k_w, h),
+                ("v", &layer.v_w, h),
+                ("o", &layer.o_w, self.tfm_heads * self.tfm_hd),
+                ("gate", &layer.gate_w, h),
+                ("up", &layer.up_w, h),
+                ("down", &layer.down_w, self.tfm_ffn),
+            ] {
+                m.put(&format!("{i}.{key}"), v, &[v.len() / cols, cols])?;
+            }
+        }
+        m.vector("norm", &self.tfm_norm_w)?;
+        m.put("out", &self.tfm_out_w, &[self.tfm_latent, h])?;
+        m.vector("out.bias", &self.tfm_out_b)?;
+        for (i, st) in self.upsamples.iter().enumerate() {
+            let p = format!("up{i}");
+            m.put(
+                &format!("{p}.conv"),
+                &st.conv_w,
+                &[st.conv_ic, st.conv_oc, st.conv_k],
+            )?;
+            m.put(&format!("{p}.dw"), &st.dw_w, &[st.hidden, 1, st.dw_k])?;
+            m.put(&format!("{p}.pw1"), &st.pw1_w, &[st.pw_dim, st.hidden])?;
+            m.put(&format!("{p}.pw2"), &st.pw2_w, &[st.hidden, st.pw_dim])?;
+            for (key, v) in [
+                ("conv.bias", &st.conv_b),
+                ("dw.bias", &st.dw_b),
+                ("norm", &st.norm_w),
+                ("norm.bias", &st.norm_b),
+                ("pw1.bias", &st.pw1_b),
+                ("pw2.bias", &st.pw2_b),
+                ("gamma", &st.gamma),
+            ] {
+                m.vector(&format!("{p}.{key}"), v)?;
+            }
+        }
+        m.put(
+            "dec_pre",
+            &self.dec_pre_w,
+            &[self.dec_pre_oc, self.dec_pre_ic, self.dec_pre_k],
+        )?;
+        m.vector("dec_pre.bias", &self.dec_pre_b)?;
+        for (i, block) in self.dec_blocks.iter().enumerate() {
+            let p = format!("dac{i}");
+            m.vector(&format!("{p}.a"), &block.snake_a)?;
+            m.vector(&format!("{p}.b"), &block.snake_b)?;
+            m.put(
+                &format!("{p}.conv"),
+                &block.conv_t_w,
+                &[block.ic, block.oc, block.conv_t_k],
+            )?;
+            m.vector(&format!("{p}.conv.bias"), &block.conv_t_b)?;
+            for ru in &block.res_units {
+                let r = format!("{p}.{}", ru.dilation);
+                m.put(&format!("{r}.conv1"), &ru.conv1_w, &[block.oc, block.oc, 7])?;
+                m.put(&format!("{r}.conv2"), &ru.conv2_w, &[block.oc, block.oc, 1])?;
+                for (key, v) in [
+                    ("act1.a", &ru.act1_a),
+                    ("act1.b", &ru.act1_b),
+                    ("conv1.bias", &ru.conv1_b),
+                    ("act2.a", &ru.act2_a),
+                    ("act2.b", &ru.act2_b),
+                    ("conv2.bias", &ru.conv2_b),
+                ] {
+                    m.vector(&format!("{r}.{key}"), v)?;
+                }
+            }
+        }
+        m.vector("post.a", &self.dec_post_a)?;
+        m.vector("post.b", &self.dec_post_b)?;
+        m.put(
+            "post",
+            &self.dec_post_w,
+            &[1, self.dec_post_ic, self.dec_post_k],
+        )?;
+        m.vector("post.bias", &self.dec_post_bias)?;
+        Ok(MlxDecoder {
+            codec: self,
+            model: m,
+        })
+    }
+}
+
+#[cfg(haidass_mlx)]
+impl MlxDecoder<'_> {
+    pub fn decode(&mut self, codes: &[[i32; 16]]) -> Result<Vec<f32>> {
+        self.codec.decode_chunks(codes, |chunk| {
+            let input = self.codec.decode_rvq(chunk);
+            let mut pcm = vec![0.; chunk.len() * CODEC_HOP_LENGTH];
+            self.model
+                .forward(0, &input, chunk.len(), &mut [], &mut pcm)?;
+            Ok(pcm)
+        })
+    }
 }

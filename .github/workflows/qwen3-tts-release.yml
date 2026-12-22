@@ -24,7 +24,8 @@ env:
 jobs:
   build:
     name: Build haidass-qwen3-tts (${{ matrix.target }})
-    if: ${{ inputs.publish_engine != false }}
+    # With both publication switches off, verify builds without touching releases.
+    if: ${{ inputs.publish_engine || !inputs.publish_weights }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -72,12 +73,18 @@ jobs:
       - name: Test haidass-qwen3-tts
         run: |
           Set-Location qwen3-tts
-          cargo "+$env:TOOLCHAIN" test --release --target $env:TARGET
+          cargo "+$env:TOOLCHAIN" test --locked --release --target $env:TARGET
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compare Q4_K scalar and AVX2 kernels
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        run: |
+          Set-Location qwen3-tts
+          cargo "+$env:TOOLCHAIN" test --locked --release --target $env:TARGET --lib compare_q4k_matvec -- --ignored --nocapture
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build release binary
         run: |
           Set-Location qwen3-tts
-          cargo "+$env:TOOLCHAIN" build --release --target $env:TARGET
+          cargo "+$env:TOOLCHAIN" build --locked --release --target $env:TARGET
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Smoke test and package engine + Umeko Provider
         run: |
@@ -86,7 +93,11 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or ($help -join "`n") -notmatch 'Usage:') {
             throw 'haidass-qwen3-tts --help failed'
           }
-          $version = '0.1.0'
+          $version = (& $bin --version).Split(' ')[-1]
+          $providerVersion = (Get-Content -Raw 'tools/umeko/qwen3_tts_provider/manifest.json' | ConvertFrom-Json).version
+          if ($LASTEXITCODE -ne 0 -or $version -ne $providerVersion) {
+            throw 'Engine and Provider versions differ'
+          }
           $stem = "haidass-qwen3-tts-v$version-$env:TARGET"
           New-Item -ItemType Directory -Path "staging/$stem", 'dist' -Force | Out-Null
           Copy-Item -LiteralPath $bin -Destination "staging/$stem"
@@ -94,6 +105,13 @@ jobs:
           New-Item -ItemType Directory -Path "staging/$stem/licenses" -Force | Out-Null
           if (Test-Path 'licenses/Apache-2.0.txt') {
             Copy-Item -LiteralPath 'licenses/Apache-2.0.txt' -Destination "staging/$stem/licenses"
+          }
+          if ($env:PROVIDER_PLATFORM -eq 'macos-arm64') {
+            $deps = & otool -L $bin
+            if ($LASTEXITCODE -ne 0 -or ($deps -join "`n") -notmatch 'Metal.framework' -or ($deps -join "`n") -match 'libmlx.*dylib') {
+              throw 'Expected a self-contained MLX build linked to the Metal framework'
+            }
+            Copy-Item -LiteralPath 'licenses/Qwen3-TTS-MLX.txt' -Destination "staging/$stem/licenses"
           }
           $archive = "$stem.$env:ARCHIVE_EXTENSION"
           if ($env:ARCHIVE_EXTENSION -eq 'zip') {
@@ -168,7 +186,7 @@ jobs:
           cat <<'EOF' > ../weights_notes.md
           # Qwen3-TTS-GGUF Weights (for `haidass-qwen3-tts`)
 
-          本 Release 托管 `haidass-qwen3-tts` 纯 Rust 引擎与 Umeko `haidass-qwen3-tts` Provider 使用的统一格式 GGUF 权重文件。所有文件放入权重目录（默认 `<state_dir>/models/`）即可直接使用，无需解压。
+          本 Release 托管 `haidass-qwen3-tts` 引擎与 Umeko `haidass-qwen3-tts` Provider 使用的统一格式 GGUF 权重文件。所有文件放入权重目录（默认 `<state_dir>/models/`）即可直接使用，无需解压。
 
           ## 权重清单与多源下载
 

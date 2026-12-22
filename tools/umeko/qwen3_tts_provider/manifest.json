@@ -1,9 +1,9 @@
 {
   "apiVersion": 1,
   "id": "haidass-qwen3-tts",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "name": "Haidass Qwen3-TTS (Local)",
-  "description": "本地纯 Rust 运行 Qwen3-TTS-GGUF 语音合成与离线零样本声音克隆引擎。支持高质量中英混读、9 个官方内置音色（vivian/serena/ryan 等）、可选 49 角色 BanG Dream! 音色权重（含 mygo_tomori / mygo_anon），以及基于 0.6B Base 的离线声音克隆（.qvoice）。零外置动态库，支持 Windows/Linux AVX2 与 Apple Silicon NEON。",
+  "description": "本地运行 Qwen3-TTS-GGUF 语音合成与离线零样本声音克隆引擎。支持高质量中英混读、9 个官方内置音色（vivian/serena/ryan 等）、可选 49 角色 BanG Dream! 音色权重（含 mygo_tomori / mygo_anon），以及基于 0.6B Base 的离线声音克隆（.qvoice）。零外置动态库，支持 Windows/Linux AVX2 与 Apple Silicon MLX 自动加速（macOS 14 及以上），支持 CPU 回退。",
   "entrypoint": "scripts/provider.py:create_provider",
   "config": "config.json",
   "configSchema": "config.schema.json",

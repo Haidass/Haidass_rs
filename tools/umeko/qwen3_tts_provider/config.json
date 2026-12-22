@@ -1,6 +1,7 @@
 {
   "default_voice": "vivian",
   "default_language": "auto",
+  "backend": "auto",
   "threads": 0,
   "temperature": 0.9,
   "top_k": 50,

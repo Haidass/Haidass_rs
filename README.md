@@ -36,7 +36,13 @@ The [standalone OCR prototype](ocr/README.md) runs Xiaomi-OCR-0 locally on an Ap
 
 ## Qwen3-TTS (ZH-EN Speech & Voice Cloning)
 
-`haidass-qwen3-tts` (`qwen3-tts/`) is a 100% pure-Rust, zero-external-DLL inference engine for `Qwen3-TTS-GGUF` (0.6B & 1.7B Talker + 5-layer Code Predictor + 12Hz Speech Codec + ECAPA-TDNN Speaker Encoder). It excels at Chinese-English mixed technical speech, preserves all 9 official `CustomVoice` speakers (`vivian`, `serena`, `uncle_fu`, `dylan`, `eric`, `ryan`, `aiden`, `ono_anna`, `sohee`), supports community fine-tunes (such as 49-character BanG Dream! including `mygo_tomori` and `mygo_anon`), and retains full offline zero-shot voice cloning into reusable `.qvoice` packs.
+`haidass-qwen3-tts` (`qwen3-tts/`) is a single-binary inference engine with a Rust CPU backend and an Apple Silicon MLX backend for `Qwen3-TTS-GGUF` (0.6B & 1.7B Talker + 5-layer Code Predictor + 12Hz Speech Codec + ECAPA-TDNN Speaker Encoder). It excels at Chinese-English mixed technical speech, preserves all 9 official `CustomVoice` speakers (`vivian`, `serena`, `uncle_fu`, `dylan`, `eric`, `ryan`, `aiden`, `ono_anna`, `sohee`), supports community fine-tunes (such as 49-character BanG Dream! including `mygo_tomori` and `mygo_anon`), and retains full offline zero-shot voice cloning into reusable `.qvoice` packs.
+
+On Windows and Linux x64, the CPU backend detects AVX2 at runtime for Q4_K matrix-vector products. It keeps weights packed, reuses input sums across rows and preserves scalar accumulation order. Other CPUs retain the portable path.
+
+On Apple Silicon with macOS 14 or later, `synth --backend auto` (the default) runs the Talker, Code Predictor and waveform decoder on Metal via MLX. The same GGUF and `.qvoice` files work on CPU and GPU. Q4_K and Q8_0 transformer matrices retain their quantization. Text processing, sampling, speaker extraction and reference encoding run on the CPU. The first run can take longer while Metal compiles kernels. Look for `generate backend=mlx` and `decode backend=mlx` on stderr.
+
+Use `--backend mlx` to require GPU execution, or `--backend cpu` to force CPU. Auto retries on CPU on MLX errors. Other targets use CPU. The Apple Silicon build needs Python 3, Xcode Command Line Tools and network access on the first build to fetch checksum-pinned MLX sources. The built engine runs offline with system frameworks and needs no Python or external MLX installation. Build with `cargo build --release --no-default-features` to omit MLX.
 
 ```sh
 cd qwen3-tts && cargo build --release
@@ -59,6 +65,12 @@ cd qwen3-tts && cargo build --release
   --reference ref.wav --ref-text "参考音频完整文本" \
   --output voices/custom.qvoice
 ```
+
+For repeated utterances, add `--serve` to `synth` and omit both `--text` and `--output`. Send one UTF-8 JSON object per stdin line, such as `{"text":"今天想聊点什么？","output":"/tmp/speech.wav"}`. Each reply is a flushed stdout line containing `{"ok":true}` after the WAV is closed, or `{"ok":false,"error":"..."}`. If the CLI text/output pair is supplied it runs first. The engine keeps the models and voice in memory, resetting KV caches and the seeded sampler per request. Restart to change other options. EOF or 150 idle seconds unloads the process. Use `--idle-timeout` to change the interval in seconds.
+
+The Umeko Provider reuses the process for matching voices, models and settings, and releases it after 120 seconds of inactivity. Direct reference-WAV calls and older CLI versions run once per request.
+
+Run `cargo test --locked --release` in `qwen3-tts/` for the regular tests. To check the decoder against CPU and exercise session resets with local weights, set `QWEN3_TTS_TEST_TALKER`, `QWEN3_TTS_TEST_CODEC` and `QWEN3_TTS_TEST_VOICE` to a Base GGUF, 12Hz GGUF and cloned voice file, then run `cargo test --locked --release -- --ignored --test-threads=1` on an Apple Silicon Mac.
 
 Weights are hosted in the [`Qwen3-TTS-GGUF-weights`](https://github.com/Haidass/Haidass_rs/releases/tag/Qwen3-TTS-GGUF-weights) release, and the importable Umeko Desktop Speech Provider (`haidass-qwen3-tts-<platform>.zip`) is published in [`engine-v0.5.0`](https://github.com/Haidass/Haidass_rs/releases/tag/engine-v0.5.0) and [`umeko-provider`](https://github.com/Haidass/Haidass_rs/releases/latest).
 

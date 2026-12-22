@@ -1,7 +1,12 @@
-"""Local pure-Rust Qwen3-TTS-GGUF Speech Provider for Umeko Desktop."""
+"""Local Qwen3-TTS-GGUF Speech Provider for Umeko Desktop."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import suppress
+import json
 import os
+import threading
+import time
 from pathlib import Path
 import platform
 import subprocess
@@ -115,6 +120,168 @@ WEIGHT_CATALOG = [
 ]
 
 SYNTH_TIMEOUT_SEC = 600.0
+IDLE_SECONDS = 120
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
+def _file_id(path):
+    # Umeko creates fresh hard links in a temporary directory for every
+    # utterance. Names and ctime change, but these identify the actual asset.
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino or str(path.resolve()), stat.st_size, stat.st_mtime_ns
+
+
+class _SpeechSession:
+    """One serial, expiring engine per provider. Never cache a reply or WAV."""
+
+    def __init__(self, context):
+        self.context = context
+        self.lock = threading.Lock()
+        self.process = None
+        self.key = None
+        self.timer = None
+        self.probed = None
+        self.can_serve = False
+
+    def _supports_serve(self, engine, identity):
+        if self.probed != identity:
+            try:
+                help_text = subprocess.run(
+                    [str(engine), "synth", "--help"], cwd=engine.parent, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW,
+                    timeout=3, check=True,
+                ).stdout
+            except (OSError, subprocess.SubprocessError):
+                return False
+            self.can_serve = b"--serve" in help_text.split()
+            self.probed = identity
+        return self.can_serve
+
+    def _cancel_timer(self):
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
+
+    def _stop(self):
+        self._cancel_timer()
+        proc, self.process = self.process, None
+        self.key = None
+        if proc is not None:
+            with proc:
+                with suppress(OSError):
+                    proc.stdin.close()
+                try:
+                    proc.wait(timeout=0.3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+    def close(self):
+        with self.lock:
+            self._stop()
+
+    def _expire(self):
+        with self.lock:
+            # An expired timer can be waiting behind a newer request.
+            if self.timer is threading.current_thread():
+                self._stop()
+
+    def _check(self, cancelled, deadline):
+        if cancelled.is_set() or self.context.cancelled.is_set():
+            raise ProviderError("语音合成已取消")
+        if time.monotonic() >= deadline:
+            raise ProviderError("haidass-qwen3-tts 语音合成超时")
+
+    @staticmethod
+    def _exchange(proc, text, output):
+        payload = json.dumps({"text": text, "output": str(output)}, ensure_ascii=False)
+        proc.stdin.write((payload + "\n").encode("utf-8"))
+        proc.stdin.flush()
+        line = proc.stdout.readline(65536)
+        if not line:
+            raise EOFError
+        try:
+            result = json.loads(line)
+        except ValueError as exc:
+            raise ProviderError("语音引擎响应无效") from exc
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            error = result.get("error") if isinstance(result, dict) else None
+            raise ProviderError(str(error or "语音合成失败")[:400])
+
+    def _wait(self, proc, operation, cancelled, deadline):
+        # Reads and writes can block on either platform. Kill the child before
+        # joining the I/O worker on cancellation so a stalled pipe cannot hang.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(operation)
+            try:
+                while not future.done():
+                    self._check(cancelled, deadline)
+                    wait([future], timeout=0.05)
+                self._check(cancelled, deadline)
+                return future.result()
+            except BaseException:
+                if proc.poll() is None:
+                    proc.kill()
+                raise
+
+    def synth(self, engine, files, options, text, output, *, reusable):
+        cancelled = self.context.request_cancelled
+        deadline = time.monotonic() + SYNTH_TIMEOUT_SEC
+        while not self.lock.acquire(timeout=0.05):
+            self._check(cancelled, deadline)
+        try:
+            self._check(cancelled, deadline)
+            self._cancel_timer()
+            binary = _file_id(engine)
+            cmd = [str(engine), "synth"]
+            for flag, path in files:
+                cmd.extend([flag, str(path)])
+            cmd.extend(options)
+            if not reusable or not self._supports_serve(engine, binary):
+                self._stop()
+                cmd.extend(["--text", text, "--output", str(output)])
+                with subprocess.Popen(
+                    cmd, cwd=engine.parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE, creationflags=NO_WINDOW,
+                ) as proc:
+                    _, stderr = self._wait(proc, proc.communicate, cancelled, deadline)
+                    if proc.returncode or not output.is_file():
+                        detail = stderr.decode("utf-8", errors="replace").strip()[-400:]
+                        raise ProviderError(f"haidass-qwen3-tts 合成失败（exit={proc.returncode}）：{detail}")
+                return
+
+            key = (binary, tuple((flag, _file_id(path)) for flag, path in files), tuple(options))
+            if self.process is not None and (self.key != key or self.process.poll() is not None):
+                self._stop()
+            # A previously healthy engine might exit between poll and write.
+            # Retry this local request once, never replay a reported model error.
+            for _ in range(2):
+                self._check(cancelled, deadline)
+                reused = self.process is not None
+                if not reused:
+                    self.process = subprocess.Popen(
+                        [*cmd, "--serve"], cwd=engine.parent, stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW,
+                    )
+                    self.key = key
+                proc = self.process
+                try:
+                    self._wait(proc, lambda: self._exchange(proc, text, output), cancelled, deadline)
+                    break
+                except (EOFError, BrokenPipeError):
+                    self._stop()
+                    if not reused:
+                        raise ProviderError("语音引擎提前退出") from None
+                    output.unlink(missing_ok=True)
+            if not output.is_file():
+                raise ProviderError("语音引擎未生成 WAV 文件")
+            self.timer = threading.Timer(IDLE_SECONDS, self._expire)
+            self.timer.daemon = True
+            self.timer.start()
+        except BaseException:
+            self._stop()
+            raise
+        finally:
+            self.lock.release()
 
 
 def platform_key() -> str:
@@ -134,9 +301,16 @@ def platform_key() -> str:
 
 
 class Qwen3TtsProvider(Provider):
+    supports_managed_gguf_paths = True
+
     def __init__(self, context: ProviderContext):
         super().__init__(context)
         self._pkg_root = Path(__file__).resolve().parent.parent
+        self._session = _SpeechSession(context)
+
+    def close(self):
+        super().close()
+        self._session.close()
 
     def _model_dir(self) -> Path:
         raw = str(self.context.secrets.get("model_directory") or "").strip()
@@ -160,7 +334,9 @@ class Qwen3TtsProvider(Provider):
         plat = platform_key()
         exe = "haidass-qwen3-tts.exe" if plat.startswith("windows-") else "haidass-qwen3-tts"
         bundled = self._pkg_root / "engines" / plat / exe
-        if bundled.is_file():
+        if bundled.is_file() and not bundled.is_symlink():
+            if os.name != "nt" and not os.access(bundled, os.X_OK):
+                bundled.chmod(0o755)
             return bundled
         raise ProviderError(
             f"未找到当前平台（{plat}）的 haidass-qwen3-tts 引擎：{bundled}。"
@@ -240,6 +416,7 @@ class Qwen3TtsProvider(Provider):
         return "\n".join(lines)
 
     def authenticate(self, credentials: dict[str, str]) -> dict:
+        self._session.close()
         for key in ("model_directory", "voices_directory", "engine_path"):
             val = str(credentials.get(key) or "").strip()
             if val:
@@ -321,8 +498,15 @@ class Qwen3TtsProvider(Provider):
         else:
             talker_kind = "customvoice"
 
-        tokenizer_gguf = self._find_tokenizer(model_dir)
-        talker_gguf = self._find_talker(model_dir, talker_kind)
+        # A resident process keeps its GGUF files mapped. On Windows use
+        # stable paths supplied by Umeko instead of per-call temporary links.
+        managed = self.context.secrets.get("qwen3_gguf_paths")
+        if managed:
+            tokenizer_gguf = Path(managed["tokenizer"])
+            talker_gguf = Path(managed["talker"])
+        else:
+            tokenizer_gguf = self._find_tokenizer(model_dir)
+            talker_gguf = self._find_talker(model_dir, talker_kind)
 
         missing = []
         if tokenizer_gguf is None:
@@ -340,6 +524,9 @@ class Qwen3TtsProvider(Provider):
 
         assert tokenizer_gguf is not None and talker_gguf is not None
 
+        backend = str(params.get("backend") or cfg.get("backend") or "auto").strip().lower()
+        if backend not in {"auto", "cpu", "mlx"}:
+            raise ProviderError("推理后端必须是 auto、cpu 或 mlx")
         threads = int(params.get("threads") or cfg.get("threads") or 0)
         temperature = float(params.get("temperature", cfg.get("temperature", 0.9)))
         top_k = int(params.get("top_k", cfg.get("top_k", 50)))
@@ -350,17 +537,8 @@ class Qwen3TtsProvider(Provider):
 
         with tempfile.TemporaryDirectory(prefix="haidass_qwen3_tts_") as tmpdir:
             out_wav = Path(tmpdir) / "speech.wav"
-            cmd = [
-                str(engine),
-                "synth",
-                "--talker",
-                str(talker_gguf),
-                "--tokenizer",
-                str(tokenizer_gguf),
-                "--text",
-                clean_text,
-                "--output",
-                str(out_wav),
+            files = [("--talker", talker_gguf), ("--tokenizer", tokenizer_gguf)]
+            options = [
                 "--language",
                 language,
                 "--temperature",
@@ -376,58 +554,31 @@ class Qwen3TtsProvider(Provider):
                 "--seed",
                 str(seed),
             ]
+            # Leave the default off the command line for pre-MLX engines.
+            if backend != "auto":
+                options.extend(["--backend", backend])
             if threads > 0:
-                cmd.extend(["--threads", str(threads)])
+                options.extend(["--threads", str(threads)])
             if instruct:
-                cmd.extend(["--instruct", instruct])
+                options.extend(["--instruct", instruct])
             if qvoice_path is not None:
-                cmd.extend(["--voice", str(qvoice_path)])
+                files.append(("--voice", qvoice_path))
             elif ref_wav:
-                cmd.extend(["--ref-wav", ref_wav])
+                options.extend(["--ref-wav", ref_wav])
                 if ref_text:
-                    cmd.extend(["--ref-text", ref_text])
+                    options.extend(["--ref-text", ref_text])
             else:
                 speaker_arg = voice_lc
                 if talker_kind == "customvoice" and speaker_arg not in OFFICIAL_SPEAKERS:
                     speaker_arg = "vivian"
-                cmd.extend(["--speaker", speaker_arg])
+                options.extend(["--speaker", speaker_arg])
 
-            flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             try:
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=str(engine.parent),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    creationflags=flags,
-                )
+                temporary = os.name == "nt" and ".tts-runtime" in talker_gguf.parts
+                self._session.synth(engine, files, options, clean_text, out_wav,
+                                    reusable=not ref_wav and not temporary)
             except OSError as exc:
-                raise ProviderError(f"无法启动 haidass-qwen3-tts 引擎：{exc}") from exc
-
-            cancel_ev = self.context.request_cancelled
-            deadline = None
-            import time
-
-            deadline = time.monotonic() + SYNTH_TIMEOUT_SEC
-            while proc.poll() is None:
-                if cancel_ev.is_set() or self.context.cancelled.is_set():
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                    raise ProviderError("语音合成已取消")
-                if time.monotonic() > deadline:
-                    proc.kill()
-                    raise ProviderError("haidass-qwen3-tts 语音合成超时")
-                time.sleep(0.1)
-
-            _, stderr_bytes = proc.communicate()
-            if proc.returncode != 0 or not out_wav.is_file():
-                err_tail = stderr_bytes.decode("utf-8", errors="replace").strip()[-400:]
-                raise ProviderError(
-                    f"haidass-qwen3-tts 合成失败（exit={proc.returncode}）：{err_tail}"
-                )
+                raise ProviderError(f"无法运行 haidass-qwen3-tts 引擎：{exc}") from exc
 
             wav_bytes = out_wav.read_bytes()
             return [{"data": wav_bytes, "mimeType": "audio/wav"}]

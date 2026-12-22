@@ -25,6 +25,13 @@
       ],
       "default": "auto"
     },
+    "backend": {
+      "type": "string",
+      "title": "推理后端 / Inference backend",
+      "description": "auto 在 Apple Silicon 优先使用 MLX，失败时回退到 CPU。mlx 要求 macOS 14 及以上和可用的 Metal GPU。",
+      "enum": ["auto", "cpu", "mlx"],
+      "default": "auto"
+    },
     "threads": {
       "type": "integer",
       "title": "CPU 线程数（0=自动）",

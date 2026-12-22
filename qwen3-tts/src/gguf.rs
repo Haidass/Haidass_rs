@@ -1,3 +1,6 @@
+#[cfg(target_arch = "x86_64")]
+mod q4k_avx2;
+
 use anyhow::{Context, Result, bail};
 use half::{bf16, f16};
 use memmap2::Mmap;
@@ -430,6 +433,10 @@ impl<'a> MatrixView<'a> {
     pub fn matvec(&self, x: &[f32], y: &mut [f32]) {
         debug_assert_eq!(x.len(), self.cols);
         debug_assert_eq!(y.len(), self.rows);
+        #[cfg(target_arch = "x86_64")]
+        if self.dtype == GgmlType::Q4K && self.rows >= 256 && is_x86_feature_detected!("avx2") {
+            return q4k_avx2::matvec(self, x, y);
+        }
         if self.rows >= 256 {
             y.par_iter_mut().enumerate().for_each(|(r, out)| {
                 let src = &self.data[r * self.row_bytes..(r + 1) * self.row_bytes];
@@ -485,7 +492,7 @@ fn read_f16_le(b: &[u8]) -> f32 {
 }
 
 #[inline]
-fn get_scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
+pub(crate) fn get_scale_min_k4(j: usize, q: &[u8]) -> (u8, u8) {
     if j < 4 {
         (q[j] & 63, q[j + 4] & 63)
     } else {

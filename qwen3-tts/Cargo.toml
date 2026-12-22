@@ -1,6 +1,6 @@
 [package]
 name = "haidass-qwen3-tts"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -21,3 +21,8 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "none"
+
+[features]
+default = ["mlx"]
+# Only built on Apple Silicon. --no-default-features gives an offline CPU build.
+mlx = []

@@ -34,6 +34,9 @@ def main():
         )
     ]
     paths.append((f"engines/{args.platform}/{exe}", args.engine, 0o755))
+    if args.platform == "macos-arm64":
+        notice = "licenses/Qwen3-TTS-MLX.txt"
+        paths.append((notice, REPO / notice, 0o644))
     for notice in ("THIRD_PARTY_NOTICES.md", "licenses/Apache-2.0.txt"):
         p = REPO / notice
         if p.is_file():

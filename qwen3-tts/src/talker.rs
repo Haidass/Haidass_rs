@@ -608,17 +608,45 @@ impl<'a> TalkerModel<'a> {
         let max_seq = prompt.t_ctx + params.max_new_tokens + 4;
         let mut talker_kv = KvCache::new(self.n_layers, self.n_kv_heads * self.hd, max_seq);
         let mut cp_kv = KvCache::new(self.cp.n_layers, self.cp.n_kv_heads * self.cp.hd, 20);
+        let mut cp_hidden = vec![0.0; self.cp.hidden];
+        self.generate_with(
+            prompt,
+            params,
+            |input, hidden, logits| {
+                for x in input.chunks_exact(self.hidden) {
+                    self.talker_step(x, &mut talker_kv, hidden);
+                }
+                self.codec_head.matvec(hidden, logits);
+                Ok(())
+            },
+            |group, input, logits| {
+                if group == 0 {
+                    cp_kv.reset();
+                }
+                for x in input.chunks_exact(self.hidden) {
+                    self.cp_step(&self.project_to_cp(x), &mut cp_kv, &mut cp_hidden);
+                }
+                self.cp.lm_heads[group].matvec(&cp_hidden, logits);
+                Ok(())
+            },
+        )
+    }
+
+    // Both backends share RNG consumption, repetition suppression, prompt overlays
+    // and codec embedding lookup. The first call to each network is batched.
+    fn generate_with(
+        &self,
+        prompt: &PromptData,
+        params: &GenParams,
+        mut talker: impl FnMut(&[f32], &mut [f32], &mut [f32]) -> Result<()>,
+        mut predict: impl FnMut(usize, &[f32], &mut [f32]) -> Result<()>,
+    ) -> Result<Vec<[i32; 16]>> {
         let mut rng = Rng::new(params.seed);
-
-        // 1. Talker prefill
         let mut last_hidden = vec![0.0f32; self.hidden];
-        for t in 0..prompt.t_ctx {
-            let x_t = &prompt.input_embed[t * self.hidden..(t + 1) * self.hidden];
-            self.talker_step(x_t, &mut talker_kv, &mut last_hidden);
-        }
-
         let mut logits = vec![0.0f32; self.vocab];
-        self.codec_head.matvec(&last_hidden, &mut logits);
+        let mut cp_logits = vec![0.0f32; self.cp.vocab];
+        let mut cp_input = vec![0.0f32; 2 * self.hidden];
+        talker(&prompt.input_embed, &mut last_hidden, &mut logits)?;
 
         let mut all_codes: Vec<[i32; 16]> = Vec::new();
         let mut history: Vec<i32> = Vec::new();
@@ -651,19 +679,30 @@ impl<'a> TalkerModel<'a> {
             // 2. Code Predictor: produce c1..c15 from last_hidden + embed(c0)
             let mut frame = [0i32; 16];
             frame[0] = c0;
-            self.predict_acoustic_codes(&last_hidden, c0, &mut cp_kv, params, &mut rng, &mut frame);
-            all_codes.push(frame);
-
-            // 3. Build next Talker input embedding:
-            //    codec_embd[c0] + sum_{g=0..14} cp.codec_embds[g][c_{g+1}] + overlay[step]
             self.codec_embd.dequant_row_into(c0 as usize, &mut next_emb);
-            for g in 0..(self.num_code_groups - 1) {
-                let cg = frame[g + 1] as usize;
-                self.cp.codec_embds[g].dequant_row_into(cg, &mut tmp_emb);
+            cp_input[..self.hidden].copy_from_slice(&last_hidden);
+            cp_input[self.hidden..].copy_from_slice(&next_emb);
+            for g in 0..self.num_code_groups - 1 {
+                let input = if g == 0 { &cp_input } else { &tmp_emb };
+                predict(g, input, &mut cp_logits)?;
+                let token = sample_top_k_p(
+                    &mut cp_logits,
+                    params.subtalker_temperature,
+                    params.subtalker_top_k,
+                    params.subtalker_top_p,
+                    1.0,
+                    &[],
+                    &mut rng,
+                );
+                frame[g + 1] = token as i32;
+                self.cp.codec_embds[g].dequant_row_into(token, &mut tmp_emb);
                 for d in 0..self.hidden {
                     next_emb[d] += tmp_emb[d];
                 }
             }
+            all_codes.push(frame);
+
+            // 3. Overlay trailing text (or padding) on the next Talker input.
             let overlay = if step < prompt.t_trailing {
                 &prompt.trailing_text_hidden[step * self.hidden..(step + 1) * self.hidden]
             } else {
@@ -674,8 +713,9 @@ impl<'a> TalkerModel<'a> {
             }
 
             // 4. Talker decode step
-            self.talker_step(&next_emb, &mut talker_kv, &mut last_hidden);
-            self.codec_head.matvec(&last_hidden, &mut logits);
+            if step + 1 < params.max_new_tokens {
+                talker(&next_emb, &mut last_hidden, &mut logits)?;
+            }
         }
 
         Ok(all_codes)
@@ -764,60 +804,6 @@ impl<'a> TalkerModel<'a> {
         }
     }
 
-    fn predict_acoustic_codes(
-        &self,
-        talker_hidden: &[f32],
-        c0: i32,
-        cp_kv: &mut KvCache,
-        params: &GenParams,
-        rng: &mut Rng,
-        frame: &mut [i32; 16],
-    ) {
-        cp_kv.reset();
-        let mut h_out = vec![0.0f32; self.cp.hidden];
-        let mut logits = vec![0.0f32; self.cp.vocab];
-
-        // Position 0: projected talker_hidden
-        let p0 = self.project_to_cp(talker_hidden);
-        self.cp_step(&p0, cp_kv, &mut h_out);
-
-        // Position 1: projected embed(c0) -> sample c1 from lm_head[0]
-        let mut c_emb = vec![0.0f32; self.hidden];
-        self.codec_embd.dequant_row_into(c0 as usize, &mut c_emb);
-        let p1 = self.project_to_cp(&c_emb);
-        self.cp_step(&p1, cp_kv, &mut h_out);
-
-        self.cp.lm_heads[0].matvec(&h_out, &mut logits);
-        let mut prev_c = sample_top_k_p(
-            &mut logits,
-            params.subtalker_temperature,
-            params.subtalker_top_k,
-            params.subtalker_top_p,
-            1.0,
-            &[],
-            rng,
-        ) as i32;
-        frame[1] = prev_c;
-
-        // Positions 2..15: embed(c_{g}) from cp.codec_embds[g-1] -> sample c_{g+1} from lm_head[g]
-        for g in 1..(self.num_code_groups - 1) {
-            self.cp.codec_embds[g - 1].dequant_row_into(prev_c as usize, &mut c_emb);
-            let pg = self.project_to_cp(&c_emb);
-            self.cp_step(&pg, cp_kv, &mut h_out);
-            self.cp.lm_heads[g].matvec(&h_out, &mut logits);
-            prev_c = sample_top_k_p(
-                &mut logits,
-                params.subtalker_temperature,
-                params.subtalker_top_k,
-                params.subtalker_top_p,
-                1.0,
-                &[],
-                rng,
-            ) as i32;
-            frame[g + 1] = prev_c;
-        }
-    }
-
     fn cp_step(&self, x_in: &[f32], kv: &mut KvCache, out_hidden: &mut [f32]) {
         let pos = kv.cur_len;
         let h = self.cp.hidden;
@@ -901,4 +887,84 @@ fn load_qwen3_layer<'a>(gguf: &'a GgufFile, p: &str) -> Result<Qwen3Layer<'a>> {
         up_w: gguf.matrix_view(&format!("{}.ffn_up.weight", p))?,
         down_w: gguf.matrix_view(&format!("{}.ffn_down.weight", p))?,
     })
+}
+
+#[cfg(haidass_mlx)]
+pub struct MlxTalker<'m, 'a> {
+    model: &'m TalkerModel<'a>,
+    talker: crate::mlx::Model,
+    predictor: crate::mlx::Model,
+}
+
+#[cfg(haidass_mlx)]
+impl<'a> TalkerModel<'a> {
+    pub fn mlx(&self) -> Result<MlxTalker<'_, 'a>> {
+        use crate::mlx::Model;
+
+        fn upload(model: &mut Model, layers: &[Qwen3Layer<'_>], norm: &[f32]) -> Result<()> {
+            model.vector("norm", norm)?;
+            for (i, layer) in layers.iter().enumerate() {
+                for (name, data) in [
+                    ("norm", &layer.input_norm),
+                    ("q_norm", &layer.q_norm),
+                    ("k_norm", &layer.k_norm),
+                    ("ffn_norm", &layer.post_attn_norm),
+                ] {
+                    model.vector(&format!("{i}.{name}"), data)?;
+                }
+                for (name, data) in [
+                    ("q", &layer.q_w),
+                    ("k", &layer.k_w),
+                    ("v", &layer.v_w),
+                    ("o", &layer.o_w),
+                    ("gate", &layer.gate_w),
+                    ("up", &layer.up_w),
+                    ("down", &layer.down_w),
+                ] {
+                    model.matrix(&format!("{i}.{name}"), data)?;
+                }
+            }
+            Ok(())
+        }
+
+        let mut talker = Model::new(self.hd, self.rope_theta, self.eps, 0)?;
+        upload(&mut talker, &self.layers, &self.norm_w)?;
+        talker.matrix("head0", &self.codec_head)?;
+        let cp = &self.cp;
+        let mut predictor = Model::new(cp.hd, cp.rope_theta, cp.eps, 0)?;
+        upload(&mut predictor, &cp.layers, &cp.norm_w)?;
+        if let Some(w) = &cp.mtp_proj_w {
+            predictor.matrix("mtp", w)?;
+            if let Some(b) = &cp.mtp_proj_b {
+                predictor.vector("mtp.bias", b)?;
+            }
+        }
+        for (group, head) in cp.lm_heads.iter().enumerate() {
+            predictor.matrix(&format!("head{group}"), head)?;
+        }
+        Ok(MlxTalker {
+            model: self,
+            talker,
+            predictor,
+        })
+    }
+}
+
+#[cfg(haidass_mlx)]
+impl MlxTalker<'_, '_> {
+    pub fn generate(&mut self, prompt: &PromptData, params: &GenParams) -> Result<Vec<[i32; 16]>> {
+        let dim = self.model.hidden;
+        self.talker.reset();
+        self.model.generate_with(
+            prompt,
+            params,
+            |x, h, logits| self.talker.forward(0, x, dim, h, logits),
+            |g, x, logits| {
+                if g == 0 {
+                    self.predictor.reset();
+                }
+                self.predictor.forward(g as i32, x, dim, &mut [], logits)
+            },
+        )
+    }
 }
