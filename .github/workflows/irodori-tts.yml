@@ -19,7 +19,7 @@ jobs:
         include:
           - {os: windows-2022, platform: windows-x86_64, ext: .exe}
           - {os: ubuntu-24.04, platform: linux-x86_64}
-          - {os: macos-15, platform: macos-arm64, features: '--features mlx'}
+          - {os: macos-26, platform: macos-arm64, features: '--features mlx'}
     defaults:
       run:
         shell: bash
