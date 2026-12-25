@@ -1,0 +1,13 @@
+{
+  "checkpoint": "weights/model.safetensors",
+  "codec": "weights/weights.pth",
+  "tokenizer": "weights/tokenizer",
+  "distilled_decoder": "weights/w384-48k",
+  "backend": "auto",
+  "language": "ja",
+  "speed": 1.0,
+  "steps": 4,
+  "seed": 42,
+  "idle_seconds": 180,
+  "voices": {}
+}

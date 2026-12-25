@@ -351,3 +351,7 @@ before downloading or converting weights.
 ```powershell
 .\target\release\haidass-bench.exe 16
 ```
+
+## Irodori-TTS v5
+
+[Optional Rust speech worker and Umeko Provider](irodori-tts/README.md) for Windows, Linux and Apple Silicon (MLX). This component is separately licensed under [LicenseRef-MITNC-1.0](irodori-tts/LICENSE) with the exclusions in Section 2.

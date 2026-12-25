@@ -1,0 +1,32 @@
+{
+  "model.safetensors": {
+    "url": "https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF/resolve/c11b228953b63bd2d6eaaa214045988ed954c42e/model.safetensors",
+    "bytes": 4776804970,
+    "sha256": "0672748d5bde94c2a177e94a8cc78a3bdb1cc29ec518f57bf48cbd295a308b8f"
+  },
+  "tokenizer/tokenizer.json": {
+    "url": "https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF/resolve/c11b228953b63bd2d6eaaa214045988ed954c42e/tokenizer/tokenizer.json",
+    "bytes": 6721090,
+    "sha256": "49db3a9c8fd42d33e573900414a3533867ba50119853cea8efeca9c451b2d785"
+  },
+  "tokenizer/tokenizer_config.json": {
+    "url": "https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF/resolve/c11b228953b63bd2d6eaaa214045988ed954c42e/tokenizer/tokenizer_config.json",
+    "bytes": 928,
+    "sha256": "f099107fde98d0c2d77a759f0f0212ae941ae2c55251be1f95147e0d0a9dc877"
+  },
+  "weights.pth": {
+    "url": "https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim/resolve/2ad9673b0a5e8c81a387e50fe5a83b5d9af97444/weights.pth",
+    "bytes": 429620065,
+    "sha256": "db120339c5ee7eca1912cdf29bc612b947a0808e69c3cebfb4936b45a762c1d5"
+  },
+  "w384-48k/model.safetensors": {
+    "url": "https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder/resolve/6f0939ff6f9b87319d0d813390e1b08f8cdf64b1/w384-48k/model.safetensors",
+    "bytes": 24743524,
+    "sha256": "34bd29b01a67569952a1726b25d77bdc1575dd5c235c22763074f935f316d912"
+  },
+  "w384-48k/config.json": {
+    "url": "https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder/resolve/6f0939ff6f9b87319d0d813390e1b08f8cdf64b1/w384-48k/config.json",
+    "bytes": 43,
+    "sha256": "42eb3c8a7cb81b0faf7c0e9edd45a0f1755ee23391760befb4a73135c0aa7a66"
+  }
+}
